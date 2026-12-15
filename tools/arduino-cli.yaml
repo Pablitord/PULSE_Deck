@@ -1,0 +1,9 @@
+﻿directories:
+  data: D:\Pablo Desarrollo\SpotyESP\PULSE_Deck\tools\arduino-data
+  downloads: D:\Pablo Desarrollo\SpotyESP\PULSE_Deck\tools\arduino-data\staging
+  user: D:\Pablo Desarrollo\SpotyESP\PULSE_Deck\firmware
+board_manager:
+  additional_urls:
+    - https://espressif.github.io/arduino-esp32/package_esp32_index.json
+library:
+  enable_unsafe_install: true

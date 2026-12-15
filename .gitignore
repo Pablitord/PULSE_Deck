@@ -1,0 +1,28 @@
+﻿.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store
+
+# Firmware build outputs
+firmware/**/build/
+tools/build_phase2/
+tools/build_phase2.log
+tools/*.log
+tools/phase*_check.json
+tools/phase*_stability*.json
+tools/phase*_stability*.jsonl
+
+# Large local toolchains copied for on-disk builds (do not commit)
+tools/arduino-cli/
+tools/arduino-data/
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+*.local.json
+config.local.json
+auth.json
+secrets.h
+backend_secrets.h

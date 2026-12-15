@@ -1,0 +1,273 @@
+﻿"""PULSE Deck desktop agent.
+
+Runs Codex/OpenCode monitors, keeps last-good snapshots, and optionally
+streams status to the ESP32 over USB serial JSON lines.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable
+
+try:
+    from .config import (
+    AGENT_VERSION,
+    CODEX_INTERVAL_S,
+    DEVICE_NAME,
+    DISPLAY_INTERVAL_S,
+    OPENCODE_INTERVAL_S,
+    SERIAL_HEARTBEAT_S,
+    SERIAL_STATUS_PUSH_S,
+)
+    from .codex_monitor import get_codex_limits
+    from .opencode_monitor import OpenCodeMonitor
+    from .serial_transport import SerialTransport, detect_esp32_port
+except ImportError:  # pragma: no cover - script execution fallback
+    from config import (
+        AGENT_VERSION,
+        CODEX_INTERVAL_S,
+        DEVICE_NAME,
+        DISPLAY_INTERVAL_S,
+        OPENCODE_INTERVAL_S,
+        SERIAL_HEARTBEAT_S,
+        SERIAL_STATUS_PUSH_S,
+    )
+    from codex_monitor import get_codex_limits
+    from opencode_monitor import OpenCodeMonitor
+    from serial_transport import SerialTransport, detect_esp32_port
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat()
+
+
+@dataclass
+class MonitorState:
+    status: str = "unknown"
+    stale: bool = True
+    data: dict[str, Any] | None = None
+    error: str | None = None
+    updated_at: str | None = None
+    consecutive_failures: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "stale": self.stale,
+            "data": self.data,
+            "error": self.error,
+            "updated_at": self.updated_at,
+            "consecutive_failures": self.consecutive_failures,
+        }
+
+
+class PulseAgent:
+    def __init__(
+        self,
+        *,
+        codex_monitor: Callable[[], dict[str, Any]] | None = None,
+        opencode_monitor: OpenCodeMonitor | None = None,
+        serial: SerialTransport | None = None,
+        codex_interval_s: float = CODEX_INTERVAL_S,
+        opencode_interval_s: float = OPENCODE_INTERVAL_S,
+        display_interval_s: float = DISPLAY_INTERVAL_S,
+        serial_push_interval_s: float = SERIAL_STATUS_PUSH_S,
+        heartbeat_interval_s: float = SERIAL_HEARTBEAT_S,
+    ) -> None:
+        self.codex_monitor = codex_monitor or get_codex_limits
+        self.opencode_monitor = opencode_monitor or OpenCodeMonitor()
+        self.serial = serial
+        self.codex_interval_s = codex_interval_s
+        self.opencode_interval_s = opencode_interval_s
+        self.display_interval_s = display_interval_s
+        self.serial_push_interval_s = serial_push_interval_s
+        self.heartbeat_interval_s = heartbeat_interval_s
+
+        self.stop_event = threading.Event()
+        self.state_lock = threading.Lock()
+        self.state: dict[str, MonitorState] = {
+            "codex": MonitorState(),
+            "opencode": MonitorState(),
+        }
+        self._threads: list[threading.Thread] = []
+        self.touch_diagnostic = False
+        self._touch_diagnostic_ack = False
+
+    # ---- monitor loop ------------------------------------------------------
+    def _update_monitor(self, name: str, fn: Callable[[], dict[str, Any]], interval_s: float) -> None:
+        while not self.stop_event.is_set():
+            started = time.monotonic()
+            try:
+                result = fn()
+                if not isinstance(result, dict):
+                    raise RuntimeError("resultado invalido")
+                if result.get("status") == "error":
+                    raise RuntimeError(str(result.get("error") or "error desconocido"))
+                with self.state_lock:
+                    self.state[name] = MonitorState(
+                        status="online",
+                        stale=False,
+                        data=result,
+                        error=None,
+                        updated_at=_now_iso(),
+                        consecutive_failures=0,
+                    )
+            except Exception as error:
+                with self.state_lock:
+                    previous = self.state.get(name) or MonitorState()
+                    self.state[name] = MonitorState(
+                        status="offline",
+                        stale=True,
+                        data=previous.data,
+                        error=str(error),
+                        updated_at=previous.updated_at,
+                        consecutive_failures=previous.consecutive_failures + 1,
+                    )
+            # sleep the remaining interval, but wake early on stop
+            elapsed = time.monotonic() - started
+            wait_s = max(0.2, interval_s - elapsed)
+            self.stop_event.wait(wait_s)
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self.state_lock:
+            codex = self.state["codex"].as_dict()
+            opencode = self.state["opencode"].as_dict()
+        return {
+            "device": DEVICE_NAME,
+            "version": AGENT_VERSION,
+            "timestamp": _now_iso(),
+            "codex": codex,
+            "opencode": opencode,
+            "serial": self.serial.status() if self.serial else {"connected": False, "port": None},
+        }
+
+    # ---- serial ------------------------------------------------------------
+    def _handle_serial_message(self, message: dict[str, Any]) -> None:
+        msg_type = message.get("type")
+        payload = message.get("payload") if isinstance(message.get("payload"), dict) else {}
+        if self.touch_diagnostic and msg_type in ("touch_event", "telemetry", "touch_diagnostic_ack"):
+            print(json.dumps({"diagnostic": msg_type, "payload": payload}, ensure_ascii=False), flush=True)
+        if msg_type == "touch_diagnostic_ack":
+            self._touch_diagnostic_ack = payload.get("enabled") is True
+        if msg_type == "ping":
+            if self.serial:
+                self.serial.send("pong", {"nonce": payload.get("nonce")})
+        elif msg_type == "get_status":
+            if self.serial:
+                self.serial.send("status", self.get_snapshot())
+        elif msg_type == "hello":
+            # Device announced itself; reply with current status.
+            if self.serial:
+                self.serial.send("hello_ack", {"agent": DEVICE_NAME, "version": AGENT_VERSION})
+                self.serial.send("status", self.get_snapshot())
+        # Unknown messages are ignored (forward-compatible).
+
+    def _serial_push_loop(self) -> None:
+        last_push = 0.0
+        last_heartbeat = 0.0
+        last_diagnostic = 0.0
+        while not self.stop_event.is_set():
+            now = time.monotonic()
+            if self.serial and self.serial.connected:
+                if self.touch_diagnostic and not self._touch_diagnostic_ack and now - last_diagnostic >= 5:
+                    self.serial.send("touch_diagnostic", {"enabled": True})
+                    last_diagnostic = now
+                if now - last_heartbeat >= self.heartbeat_interval_s:
+                    self.serial.send("heartbeat", {"ts": _now_iso()})
+                    last_heartbeat = now
+                if now - last_push >= self.serial_push_interval_s:
+                    self.serial.send("status", self.get_snapshot())
+                    last_push = now
+            else:
+                self._touch_diagnostic_ack = False
+            self.stop_event.wait(0.25)
+
+    # ---- lifecycle ---------------------------------------------------------
+    def start(self) -> None:
+        if self._threads:
+            return
+        self.stop_event.clear()
+        if self.serial:
+            # attach callback before start
+            self.serial._on_message = self._handle_serial_message  # intentional wiring
+            self.serial.start()
+        self._threads = [
+            threading.Thread(target=self._update_monitor, args=("codex", self.codex_monitor, self.codex_interval_s), daemon=True, name="codex-monitor"),
+            threading.Thread(target=self._update_monitor, args=("opencode", self.opencode_monitor.get_status, self.opencode_interval_s), daemon=True, name="opencode-monitor"),
+        ]
+        if self.serial:
+            self._threads.append(threading.Thread(target=self._serial_push_loop, daemon=True, name="serial-push"))
+        for t in self._threads:
+            t.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        if self.serial:
+            try:
+                self.serial.stop()
+            except Exception:
+                pass
+        for t in self._threads:
+            t.join(timeout=5)
+        self._threads.clear()
+
+    def run_forever(self) -> None:
+        print(f"{DEVICE_NAME} Agent v{AGENT_VERSION}")
+        port = detect_esp32_port(self.serial.preferred_port) if self.serial else None
+        if self.serial:
+            print(f"Serial: {'detectada ' + str(port.get('device')) if port else 'sin dispositivo (reintento automatico)'}")
+        print("Iniciando monitores... Ctrl+C para detener.\n")
+        self.start()
+        try:
+            while not self.stop_event.is_set():
+                print(json.dumps(self.get_snapshot(), indent=2, ensure_ascii=False))
+                self.stop_event.wait(self.display_interval_s)
+        except KeyboardInterrupt:
+            print("\nDeteniendo PULSE Deck Agent...")
+        finally:
+            self.stop()
+            print("PULSE Deck Agent detenido.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="PULSE Deck agent")
+    parser.add_argument("--once", action="store_true", help="imprime un snapshot y sale")
+    parser.add_argument("--no-serial", action="store_true", help="no intenta abrir puerto serial")
+    parser.add_argument("--port", default=None, help="puerto COM preferido")
+    parser.add_argument("--detect-port", action="store_true", help="detecta ESP32 y sale")
+    parser.add_argument("--touch-diagnostic", action="store_true", help="activa y registra diagnostico tactil")
+    args = parser.parse_args(argv)
+
+    if args.detect_port:
+        info = detect_esp32_port(args.port)
+        print(json.dumps(info, indent=2, ensure_ascii=False))
+        return 0 if info else 1
+
+    serial = None if args.no_serial else SerialTransport(preferred_port=args.port)
+    agent = PulseAgent(serial=serial)
+    agent.touch_diagnostic = args.touch_diagnostic
+
+    if args.once:
+        # one-shot: run both monitors once without threads/serial loop
+        for name, fn in (("codex", agent.codex_monitor), ("opencode", agent.opencode_monitor.get_status)):
+            try:
+                result = fn()
+                with agent.state_lock:
+                    agent.state[name] = MonitorState(status="online", stale=False, data=result, error=None, updated_at=_now_iso())
+            except Exception as e:
+                with agent.state_lock:
+                    agent.state[name] = MonitorState(status="offline", stale=True, data=None, error=str(e), updated_at=_now_iso())
+        print(json.dumps(agent.get_snapshot(), indent=2, ensure_ascii=False))
+        return 0
+
+    agent.run_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

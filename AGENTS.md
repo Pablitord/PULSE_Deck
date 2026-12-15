@@ -1,0 +1,105 @@
+﻿# AGENTS / Arquitectura de PULSE Deck
+
+Documento operativo para humanos y agentes que trabajen en este repo.
+
+## Objetivo
+
+PULSE Deck es un dispositivo de escritorio (ESP32-S3 + pantalla táctil) que
+muestra estado de Codex/OpenCode y ejecuta acciones en Windows. La PC corre un
+agente ligero; la ESP32 muestra UI y envía acciones.
+
+## Reglas de seguridad (obligatorias)
+
+- **No modificar** `D:\Pablo Desarrollo\SpotyESP\SpotifyESP_Web` (solo referencia).
+- **No tocar** `D:\Pablo Desarrollo\SpotyESP\PULSE_backups\factory_backup.bin`.
+- **No flashear** ni sobrescribir firmware de la ESP32 sin autorización explícita.
+- No generar solicitudes de IA desde los monitores.
+- No desactivar autenticación de OpenCode ni extraer/guardar credenciales.
+- No almacenar credenciales ni historiales completos.
+- No usar Docker ni servicios de pago.
+- Preferir trabajo en disco D; minimizar CPU/RAM/disco.
+
+## Arquitectura
+
+```text
++--------------------+        USB JSONL (v1)        +----------------------+
+|  Windows Agent     | <--------------------------> |  ESP32-S3 PULSE Deck |
+|  (Python, .venv)   |   115200, newline-delimited   |  (Arduino + LVGL)    |
+|                    |                               |  UI 320x240 landscape|
+|  codex_monitor ----+                               +----------------------+
+|  opencode_monitor -+--> status/heartbeat/hello_ack
+|  serial_transport  |<-- hello (y futuro ping/get_status/action)
++--------------------+
+```
+
+### Módulos agente (Python)
+
+- `agent/config.py`: intervalos, TTLs, USB IDs, versión protocolo.
+- `agent/codex_monitor.py`: `codex app-server` stdio + `account/rateLimits/read`.
+- `agent/opencode_monitor.py`: `opencode api GET ...` con caché de modelo/contexto.
+- `agent/serial_transport.py`: detección COM ESP32, JSONL framing, validación, RX thread, backoff.
+- `agent/main.py`: orquestación, snapshot, `stale`/último dato bueno, CLI.
+
+### Módulos firmware (ESP32-S3)
+
+- `firmware/PULSE_Deck/PULSE_Deck.ino`: setup/loop no bloqueante.
+- `pulse_config.h`: pines, tamaños, tiempos, protocolo.
+- `pulse_state.h`: modelos de estado (Codex/OpenCode/clock/estado conexión).
+- `pulse_panel.*`: ILI9341V via TFT_eSPI (HSPI), rotación landscape, backlight PWM.
+- `pulse_touch.*`: FT6336G por I2C, mapeo raw->landscape, wake-on-touch.
+- `pulse_protocol.*`: parser JSONL v1 tolerante (líneas incompletas/basura/overflow), límites de buffer/JSON.
+- `pulse_ui.*`: LVGL 4 pantallas, render incremental por cambios/cachés de texto, sin bloqueo por serial.
+
+## Contrato de datos (snapshot JSONL v1)
+
+Campos comunes: `v`, `type`, `ts`, `source`, `payload`.
+
+Tipos actuales:
+
+| Dirección | type | payload |
+|---|---|---|
+| device->agent | `hello` | `{device, fw, name}` |
+| agent->device | `hello_ack` | `{agent, version}` |
+| agent->device | `status` | snapshot completo |
+| agent->device | `heartbeat` | `{ts}` |
+| device->agent | `ping` | `{nonce?}` (soportado por agente) |
+| agent->device | `pong` | `{nonce?}` |
+| device->agent | `get_status` | `{}` (soportado por agente) |
+
+Reglas:
+- Rechazar/ignorar versiones desconocidas (`v!=1`).
+- Ignorar JSON inválido, líneas no JSON y payloads malformados.
+- No bloquear UI por lectura serial.
+- Conservar último dato válido cuando llega error/desconexión (`stale`).
+
+## Hardware (referencia validada del proyecto anterior)
+
+- ESP32-S3 N16R8 (16MB flash, 8MB PSRAM OPI), LCDWiki ES3C28P.
+- ILI9341V SPI (HSPI/SPI2): `SCK=12, MISO=13, MOSI=11, CS=10, DC=46, BL=45`.
+- FT6336G I2C: `SDA=16, SCL=15, RST=18, INT=17`, addr `0x38` (referencia Spotify; corregido en fase 3.2).
+- USB CDC on boot habilitado (`ARDUINO_USB_CDC_ON_BOOT=1`).
+
+## Estrategia de pruebas
+
+- `pytest` en `tests/` (agente y transporte/protocolo Python, simulado).
+- No tocar servicios reales en tests automatizados; no enviar prompts IA.
+- Firmware: compilación `arduino-cli` (sin flasheo) como verificación mínima.
+
+## Compilación firmware
+
+```powershell
+cd D:\Pablo Desarrollo\SpotyESP\PULSE_Deck
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_firmware.ps1
+```
+
+Resultado fase 2 (2026-12-15):
+- Sketch: 627,227 bytes (19%) / 3,145,728
+- RAM global: 45,360 bytes (13%) / 327,680
+- Artefacto: `firmware/PULSE_Deck/build/PULSE_Deck.ino.bin`
+
+## Notas de implementación
+
+- OpenCode `context` es estimación; `quota` no fiable -> `null`.
+- Si Codex 5h está completa, UI muestra “Completa (sin cuenta)” para evitar cuenta regresiva engañosa.
+- Touch mapping landscape: se implementó por transformación de coordenadas y requiere validación física.
+- Cualquier flasheo/erase de ESP32 requiere autorización explícita previa.
