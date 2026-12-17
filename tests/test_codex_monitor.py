@@ -57,6 +57,14 @@ def test_parse_limit_none():
     assert _parse_limit({}) is None
 
 
+def test_weekly_only_is_not_a_five_hour_limit():
+    result = _result_from_limits({"rateLimits": {
+        "primary": {"usedPercent": 12, "windowDurationMins": 10080},
+    }})
+    assert result["primary"] is None
+    assert result["secondary"]["remaining_percent"] == 88
+
+
 def test_result_from_limits():
     payload = {
         "rateLimits": {

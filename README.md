@@ -1,43 +1,56 @@
 ﻿# PULSE Deck
 
-> **Estado para retomar — fase 3.2:** firmware instalado en la ESP32; orientación
-> y estabilidad de pantalla confirmadas por el usuario. Los pines del FT6336G
-> se corrigieron a SDA 16, SCL 15, RESET 18 e INT 17. El controlador y LVGL
-> registraron eventos, pero queda pendiente la comprobación física de las cuatro
-> esquinas y el centro, y la calibración si fuera necesaria. El diagnóstico se
-> activa con `python -m agent --port COM14 --touch-diagnostic`. La interfaz y
-> el color siguen pendientes de una referencia visual; no se deben considerar
-> validados. La suspensión y el brillo variable están desactivados durante las
-> pruebas. Los respaldos de flash permanecen fuera de este repositorio.
-
-PULSE Deck es un dispositivo físico de escritorio para Windows basado en una
-ESP32-S3 con pantalla táctil. El objetivo es mostrar cuotas/contexto de
-Codex y OpenCode, lanzar apps de Windows y más adelante integrar Spotify.
+Lanzador táctil USB para Windows, con dos páginas de 12 aplicaciones y
+monitor de Codex y OpenCode. El agente de Python abre las aplicaciones
+en la sesión de Windows del usuario. Spotify es un acceso normal.
 
 Este directorio contiene el **agente de escritorio** (Python) y el **firmware**
 de la ESP32-S3. El firmware **no se flashea** sin autorización explícita.
 
-## Estado actual (Fase 2 - 2026-12-15)
+## Uso (0.6.0)
 
-Implementado:
+Después de instalar el agente de bandeja basta iniciar sesión en Windows y
+conectar el Deck por USB. Puede conectarse antes o después del inicio de
+sesión. El punto verde junto a **USB** indica comunicación con el agente.
+El firmware arranca al recibir alimentación; el reloj se sincroniza con
+Windows y las aplicaciones se abren en la sesión del usuario.
 
-- Agente Python (`agent/`): monitores Codex/OpenCode (solo lecturas locales, sin
-  prompts IA), snapshot con último dato válido (`stale`), transporte serial JSONL
-  v1 con detección de ESP32 y reconexión.
-- Firmware PULSE Deck (`firmware/PULSE_Deck/`): UI LVGL oscura 320x240 landscape
-  (ILI9341V + FT6336G), 4 pantallas (Inicio, Monitor IA, Apps, Ajustes),
-  parser JSONL v1, hello/heartbeat/ping handling, estado desconectado con caché.
-- Compilación verificada con Arduino CLI + ESP32 core 3.3.13 (sin flasheo).
-- Pruebas del agente: 20/20 pasando.
+- **Apps:** toca una vez para abrir. Desliza horizontalmente o toca otra vez
+  Apps para cambiar de página. Los puntos inferiores indican la página.
+  El mensaje de confirmación significa que Windows aceptó la solicitud;
+  cada aplicación decide si abre una ventana o reutiliza la actual.
+- **Codex:** los anillos indican la cuota libre de 5 horas y semanal. Cambian
+  a naranja por debajo del 20 % y a rojo por debajo del 10 %. Muestra consumo,
+  tiempo hasta la renovación y hora local. Se consulta `account/rateLimits/read`
+  cada 60 segundos sin enviar prompts. Cuando la cuota está completa, se
+  oculta la cuenta regresiva.
+- **Historial:** toca una tarjeta para ver el máximo porcentaje usado observado
+  cada día para esa ventana y la fecha y hora de renovación. Pulsa la flecha
+  o Codex para volver. «--» indica que ese día no hubo lecturas. Un 0 % sí
+  es una lectura. Si se renueva la cuota varias veces el mismo día, el gráfico
+  conserva el valor más alto; no suma ventanas ni estima tokens o coste.
+  Solo persisten las fechas y los dos máximos de los últimos siete días en
+  `.pulse/codex-peaks.json`, excluido de Git. Se empieza a registrar al
+  ejecutar la versión 0.5.0 y se actualiza con lecturas correctas del agente.
+- **IA:** actividad de OpenCode y Codex, más el contexto estimado de OpenCode.
+  Cada tarjeta muestra el estado y, mientras trabaja, el tiempo transcurrido.
+  Los avisos aparecen como una banda temporal sobre cualquier vista, incluido
+  el modo escritorio: trabajo en curso, permiso pendiente, espera de respuesta,
+  tarea terminada, error o interrupción. Tocar un aviso solo lo cierra; nunca
+  abre la aplicación que hay debajo ni responde una solicitud de OpenCode.
+  Los avisos repetidos se suprimen y un evento antiguo no se anuncia al
+  reconectar. Desde la bandeja se pueden desactivar con **Avisos de IA**.
+- **Deck → Modo escritorio:** reloj, fecha, cuotas disponibles y el estado de
+  actividad más prioritario. También aparece automáticamente tras tres minutos
+  sin tocar la pantalla si la hora ya se sincronizó. El primer toque solo vuelve
+  a la vista anterior. Brillo fijo, sin suspensión.
 
-Pendiente (próximas fases):
-
-- Validación física en hardware (COM14) **solo con autorización de flasheo**.
-- Ajuste fino de mapeo táctil/rotación si la prueba física lo requiere.
-- Icono en bandeja, pausa/salida/inicio automático.
-- Lanzador real de apps Windows (actualmente botones demo en firmware).
-- Brillo/suspensión persistentes y controles avanzados.
-- Integración Spotify (reusar referencia de `SpotifyESP_Web`, sin modificarla).
+OpenCode se consulta mediante su API local autenticada; los permisos y
+formularios pendientes se consultan por sesión activa. Codex se lee de forma
+pasiva de sus registros locales de sesiones; si no hay ninguno, la tarjeta
+muestra «Sin señal» y no se deduce actividad a partir del consumo de cuota.
+La sección de actividad solo transmite estado, segundos y número de evento: no
+envía prompts, mensajes ni historial, y nunca aprueba permisos ni formularios.
 
 ## Hardware objetivo
 
@@ -58,8 +71,13 @@ PULSE_Deck/
     config.py
     codex_monitor.py
     opencode_monitor.py
+    activity.py                  # avisos de tareas y tiempo transcurrido
     serial_transport.py
     main.py
+    desktop.py                   # bandeja, instancia única e inicio con Windows
+    history.py                   # máximos diarios y cuenta regresiva de Codex
+    launcher.py                  # Shell de Windows en hilo independiente
+    apps.json                    # catálogo local de destinos permitidos
   firmware/
     PULSE_Deck/                  # firmware nuevo (independiente)
       PULSE_Deck.ino             # entrypoint Arduino
@@ -68,7 +86,9 @@ PULSE_Deck/
       pulse_panel.h/.cpp         # TFT_eSPI + init ILI9341V + backlight
       pulse_touch.h/.cpp         # FT6336G + mapeo landscape
       pulse_protocol.h/.cpp      # parser JSONL v1 (serial)
-      pulse_ui.h/.cpp            # UI LVGL (4 pantallas)
+      pulse_ui.h/.cpp            # UI LVGL (4 vistas + modo escritorio)
+      deck_icons.h/.cpp          # iconos RGB565 con transparencia
+      deck_fonts.cpp             # caracteres españoles para Montserrat
       lv_conf.h                  # config LVGL 8.3
       build_opt.h                # flags de compilación TFT_eSPI/USB CDC
       build/                     # artefactos de compilación (local)
@@ -90,76 +110,131 @@ PULSE_Deck/
 ### Instalación
 
 ```powershell
-cd D:\Pablo Desarrollo\SpotyESP\PULSE_Deck
+cd "D:\Pablo Desarrollo\SpotyESP\PULSE_Deck"
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m agent.desktop --install
 ```
 
-### Uso
+`--install` crea dos accesos del usuario actual: **Inicio → PULSE Deck**
+y la carpeta de inicio automático de Windows. Abre PULSE Deck desde Inicio
+para usarlo de inmediato. La aplicación usa `pythonw.exe` del entorno local
+sin abrir consola. No muevas la carpeta del proyecto sin recrear el entorno
+y actualizar los accesos. El agente detecta el puerto del ESP32 y reintenta
+la conexión si se desconecta. La versión de bandeja admite una sola instancia.
+
+Pulsa el icono de pulso azul en la bandeja (puede estar bajo **∧** junto al
+reloj) para ver el estado y el puerto, pausar/reanudar, reiniciar el agente,
+activar o desactivar **Avisos de IA**, activar o desactivar **Iniciar con
+Windows**, o salir. Pausar detiene los monitores y libera el puerto. Salir
+cierra el agente hasta abrirlo de nuevo o iniciar la siguiente sesión si sigue
+marcado el inicio automático.
+
+Para quitar ambos accesos, sal del agente y ejecuta:
+
+```powershell
+.\.venv\Scripts\python.exe -m agent.desktop --uninstall
+```
+
+### Diagnóstico por consola
+
+Pausa o cierra el agente de bandeja antes de abrir COM14 manualmente.
 
 ```powershell
 .\.venv\Scripts\python.exe -m agent --detect-port
 .\.venv\Scripts\python.exe -m agent --once --no-serial
-.\.venv\Scripts\python.exe -m agent
+.\.venv\Scripts\python.exe -m agent --port COM14
 ```
 
-Opciones: `--port COM14`, `--no-serial`.
+Para comprobar las cuatro esquinas y el centro, iniciar el agente con
+`--touch-diagnostic`. Este modo bloquea el lanzamiento de apps. Utilizar
+un solo proceso con acceso al puerto. Sin `--port`, busca el USB `303A:1001`.
+En ambos modos, `--health-log tools\deck.log` guarda estado de monitores y
+telemetría USB en dos archivos rotativos de hasta 1 MB cada uno. Por defecto
+el acceso automático no activa el registro.
+Para ver el resumen sin ocupar el puerto, ejecuta
+`.\.venv\Scripts\python.exe tools\check_health.py tools\deck.log`.
+
+### Cambiar las aplicaciones
+
+`agent/apps.json` contiene los IDs, nombres e identificadores de Inicio
+(`Get-StartApps`) o rutas absolutas de ejecutables de esta laptop. Para
+actualizar rutas de software portátil basta editar el destino y reiniciar
+el agente. Si cambian los ID, iconos, nombres u orden, conservar 24 entradas
+y regenerar los recursos antes de compilar:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "Pillow>=12.1"
+.\.venv\Scripts\python.exe tools\deck_icons.py
+```
+
+El script usa la API de iconos del Shell de Windows. Los recursos generados
+ya están incluidos en el firmware; no se transmiten imágenes por USB.
 
 ## Contrato serial JSONL v1 (fuente de verdad: agente)
 
 - Transporte: USB serial, 115200 por defecto.
 - Formato: **un objeto JSON por línea** (UTF-8, `\n`).
-- Campos: `v`, `type`, `ts`, `source`, `payload`.
-- Agente -> dispositivo: `hello_ack`, `status`, `heartbeat`, `pong`.
-- Dispositivo -> agente: `hello`, `ping` (futuro), `get_status` (futuro).
+- Campos: `v`, `type`, `source`, `payload` y `ts` local en mensajes del agente.
+- Agente -> dispositivo: `hello_ack`, `status`, `heartbeat`, `pong`,
+  `touch_diagnostic`, `launch_result`.
+- Dispositivo -> agente: `hello`, `telemetry`, `touch_event`,
+  `touch_diagnostic_ack`, `pong`, `launch`.
 - Líneas inválidas/parciales se ignoran. Reconnect/backoff en agente.
 - Firmware limita línea JSON a 4096 bytes y documento JSON a 6144 bytes.
+- `status.payload.weekday`: lunes = 0, domingo = 6. En `codex.data.primary`
+  y `secondary`, `reset_seconds` se calcula con las zonas horarias de la
+  marca de renovación y del instante actual; `peaks` contiene siete valores
+  de 0 a 100 o `null`, desde hace seis días hasta hoy.
+- `status.payload.activity.{opencode,codex}`: `{state, elapsed, event}`.
+  `state` es `unknown`, `idle`, `working`, `approval`, `input`, `done`,
+  `failed` o `interrupted`; `elapsed` son segundos de la tarea actual y
+  `event` solo es distinto de cero para un aviso reciente. Si falta la
+  fuente, `state` es `unknown` y no se inventa actividad. Este bloque no
+  contiene prompts, mensajes ni historial.
 
 Ejemplo:
 
 ```json
-{"v":1,"type":"status","ts":"2026-12-14T23:00:00-05:00","source":"agent","payload":{"codex":{...},"opencode":{...}}}
+{"v":1,"type":"launch","source":"device","payload":{"app":"spotify","request_id":12543}}
+{"v":1,"type":"launch_result","source":"agent","payload":{"request_id":12543,"result":"accepted"}}
 ```
 
-## Firmware (Fase 2)
+El agente anuncia `launcher: true` en `status`. Solo acepta el ID del
+catálogo y un identificador de solicitud, sin argumentos ni comandos.
+No hay reintentos automáticos de apertura. Otros resultados posibles:
+`unknown`, `busy`, `failed`.
 
-### Qué implementa
-
-- **Inicio**: hora/fecha (desde `ts` del agente), estado USB/agente, accesos rápidos.
-- **Monitor IA**: Codex (5h + semanal, % disponible, barras, reset; si 5h completa no muestra cuenta regresiva engañosa) y OpenCode (modelo/proveedor/variante/tokens/capacidad/% contexto estimado). Estados offline/idle/active/desactualizado.
-- **Aplicaciones**: grilla 4x2 (Codex, OpenCode, Edge, Word, VS Code, Spotify, Terminal, Explorador). Botones demo (sin ejecutar acciones en Windows).
-- **Ajustes**: brillo, suspensión, estado conexión, info dispositivo.
-- **Comportamiento**: no bloquea LVGL con serial; parseo por líneas no bloqueante; ignora basura/JSON inválido; conserva últimos datos y marca desconexión por timeout.
+## Firmware
 
 ### Compilar (sin flashear)
 
 ```powershell
-cd D:\Pablo Desarrollo\SpotyESP\PULSE_Deck
+cd "D:\Pablo Desarrollo\SpotyESP\PULSE_Deck"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_firmware.ps1
 ```
 
-Compilación verificada (2026-12-15):
-
-- Sketch: `627,227 bytes` (19%) de 3,145,728 bytes.
-- RAM global: `45,360 bytes` (13%) de 327,680 bytes (libres ~282,320 bytes para locals/stack).
-- Binario app: `PULSE_Deck.ino.bin` (627,376 bytes).
-- Sin errores de compilación; warnings no detectados en el log final.
+El binario de aplicación queda en `firmware/PULSE_Deck/build/PULSE_Deck.ino.bin`.
 
 ## Pruebas
 
 Agente:
 
 ```powershell
-cd D:\Pablo Desarrollo\SpotyESP\PULSE_Deck
+cd "D:\Pablo Desarrollo\SpotyESP\PULSE_Deck"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Resultado verificado: `20 passed`.
+Las pruebas de actividad usan eventos sintéticos: no consultan sesiones
+reales, no envían prompts y no abren el puerto serial. El simulador opcional
+en Windows usa el mismo LVGL, parser y UI, con puerto, panel y entrada
+simulados. Genera `tools/sim/build/preview.png` y `notifications.png` con
+datos de ejemplo. Añadir `--rebuild` al cambiar la configuración LVGL.
 
-Firmware:
-
-- Compilación completa con `arduino-cli` (ESP32 core 3.3.13, board ESP32-S3, PSRAM OPI, USB CDC on boot). 
-- No hay pruebas host-side automatizadas de LVGL/UI en esta fase; la validación de parser/protocolo está cubierta del lado agente y el parser del firmware se validó por compilación y revisión defensiva.
+```powershell
+.\.venv\Scripts\python.exe -m pip install ziglang==0.14.1 Pillow
+.\.venv\Scripts\python.exe tools\sim\build.py
+```
 
 ## Mediciones de recursos (agente, fase anterior)
 
@@ -170,11 +245,14 @@ Firmware:
 
 - `context.used_percent` de OpenCode es **estimación** (tokens de contexto / límite modelo), no cuota proveedor.
 - `quota` OpenCode se reporta `null` (no disponible de forma fiable).
-- Mapeo táctil landscape se implementó por referencia de rotación; requiere confirmación en hardware real.
+- Los avisos de Codex dependen de que existan registros locales de sesiones
+  (`~/.codex/sessions` o `CODEX_HOME`). Sin registros se muestra «Sin señal»;
+  no se crean conversaciones ni se consultan prompts para probarlo.
+- Un aviso se anuncia una sola vez y solo durante unos segundos. Si el Deck o
+  el agente están desconectados en ese momento, no se reproduce al reconectar.
+- Mapeo táctil USB a la derecha confirmado por el usuario en la versión 0.4.0.
 - Hora/fecha dependen de timestamps `ts` recibidos del agente.
-- Sin flasheo realizado en esta fase (por seguridad). No se probó en pantalla real todavía.
-- Apps en firmware son demo visual; no ejecutan acciones en Windows.
-- No hay pruebas automáticas de UI LVGL en host.
+- La simulación no valida orientación física del FT6336G ni colores del LCD.
 
 ## Seguridad / reglas
 
@@ -184,12 +262,11 @@ Firmware:
 - No prompts IA desde monitores. No desactivar auth OpenCode. No credenciales/historial completo.
 - No Docker ni servicios de pago.
 
-## Primera prueba física (requiere autorización antes de flashear)
+## Validación física (requiere autorización antes de flashear)
 
 1. Confirmar que el puerto es COM14 y que no hay sesión serial ocupando el puerto.
 2. Pedir autorización explícita para flasheo (sin autorización, no ejecutar).
-3. Hacer backup del firmware actual (ya existe backup de fábrica; no sobrescribirlo). Guardar nuevo backup en ruta nueva.
-4. Flashear `firmware/PULSE_Deck/build/PULSE_Deck.ino.bin` con arduino-cli/esptool.
-5. Abrir monitor serial a 115200 y verificar boot + mensajes `hello`.
-6. Ejecutar agente: `.\.venv\Scripts\python.exe -m agent --port COM14`.
-7. Validar en pantalla: hora/fecha, estado USB/agente, datos Codex/OpenCode, cambio de pantallas, touch, brillo y suspensión/despertar por toque.
+3. Respetar los respaldos existentes y la configuración de `build/flash_args`.
+4. Probar primero el diagnóstico táctil, luego el agente normal, sin monitor
+   serial simultáneo. Comprobar un toque en Calc, un deslizamiento sin
+   apertura, el acceso lateral Codex y la reconexión.

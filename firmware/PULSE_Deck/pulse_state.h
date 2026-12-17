@@ -17,6 +17,8 @@ struct CodexLimitView {
   float usedPercent = 0.0f;
   float remainingPercent = 0.0f;
   int windowMinutes = 0;
+  int32_t resetSeconds = -1;
+  int8_t peaks[7] = {-1,-1,-1,-1,-1,-1,-1};
   char resetsAt[40] = {0};
 };
 
@@ -59,10 +61,20 @@ struct OpenCodeView {
   bool quotaAvailable = false; // expected false
 };
 
+enum class TaskPhase : uint8_t { Unknown, Idle, Working, Approval, Input, Done, Failed, Interrupted };
+struct TaskView {
+  TaskPhase phase = TaskPhase::Unknown;
+  uint32_t elapsed = 0;
+  uint32_t event = 0;
+};
+
 struct DeckState {
+  TaskView tasks[2]; // OpenCode, Codex
   bool usbConnected = true; // USB CDC link from ESP32 side
   bool agentSeen = false;
   bool agentOnline = false;
+  bool launcher = false;
+  int8_t weekday = -1; // Monday = 0, laptop local time
   uint32_t lastMessageMs = 0;
   uint32_t lastStatusMs = 0;
   uint32_t lastHeartbeatMs = 0;

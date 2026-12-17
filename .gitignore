@@ -1,4 +1,5 @@
 ﻿.venv/
+.pulse/
 __pycache__/
 .pytest_cache/
 *.pyc
@@ -6,9 +7,11 @@ __pycache__/
 
 # Firmware build outputs
 firmware/**/build/
+tools/sim/build/
 tools/build_phase2/
 tools/build_phase2.log
 tools/*.log
+tools/*.log.*
 tools/phase*_check.json
 tools/phase*_stability*.json
 tools/phase*_stability*.jsonl

@@ -31,7 +31,8 @@ SESSION_RE = re.compile(r"^ses_[A-Za-z0-9_-]+$")
 
 
 class OpenCodeMonitor:
-    def __init__(self) -> None:
+    def __init__(self, activity=None) -> None:
+        self.activity = activity
         self._model_cache: list[dict[str, Any]] = []
         self._model_cache_time = 0.0
         self._context_cache: dict[str, Any] = {"key": None, "data": None, "time": 0.0}
@@ -109,7 +110,7 @@ class OpenCodeMonitor:
         return out
 
     def get_latest_session(self) -> dict[str, Any] | None:
-        sessions = self._api_get("/api/session")
+        sessions = self._api_get("/api/session?limit=8" if self.activity else "/api/session")
         if isinstance(sessions, dict):
             sessions = sessions.get("sessions", [])
         if not isinstance(sessions, list):
@@ -223,6 +224,8 @@ class OpenCodeMonitor:
         else:
             latest = self.get_latest_session()
             if not latest:
+                if self.activity:
+                    self.activity.publish("idle")
                 return {
                     "provider": "opencode",
                     "status": "idle",
@@ -233,9 +236,14 @@ class OpenCodeMonitor:
                     "active_sessions": [],
                     "updated_at": datetime.now().astimezone().isoformat(),
                 }
-            session = self.get_session(str(latest["id"]))
+            session = latest if self.activity else self.get_session(str(latest["id"]))
 
         sid = str(session.get("id"))
+        if self.activity:
+            try:
+                self.activity.observe(session, active_set, self._api_get)
+            except (TypeError, ValueError, subprocess.TimeoutExpired):
+                self.activity.publish("unknown")
         model = session.get("model") if isinstance(session.get("model"), dict) else {}
         provider_id = model.get("providerID")
         model_id = model.get("id")

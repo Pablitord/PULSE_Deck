@@ -63,11 +63,17 @@ def _result_from_limits(result: dict[str, Any]) -> dict[str, Any]:
     limits = result.get("rateLimits")
     if not isinstance(limits, dict):
         raise CodexMonitorError("Respuesta de Codex sin rateLimits.")
+    # Some plans report a weekly-only primary limit. Do not call it "5 hours".
+    windows = {}
+    for field, fallback in (("primary", 300), ("secondary", 10080)):
+        limit = _parse_limit(limits.get(field))
+        if limit:
+            windows[limit["window_minutes"] or fallback] = limit
     return {
         "provider": "Codex",
         "plan": limits.get("planType"),
-        "primary": _parse_limit(limits.get("primary")),
-        "secondary": _parse_limit(limits.get("secondary")),
+        "primary": windows.get(300),
+        "secondary": windows.get(10080),
         "updated_at": datetime.now().astimezone().isoformat(),
     }
 

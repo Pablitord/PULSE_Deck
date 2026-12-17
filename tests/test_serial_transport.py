@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 
 from agent.serial_transport import SerialTransport, decode_line, detect_esp32_port, encode_message, make_message, score_port
 
@@ -66,13 +67,19 @@ def test_encode_decode_roundtrip():
     assert decoded["v"] == 1
 
 
+def test_no_fallback_to_an_unrelated_serial_port(monkeypatch):
+    monkeypatch.setattr("agent.serial_transport.list_serial_ports",
+                        lambda: [{"device": "COM3", "description": "Bluetooth"}])
+    assert detect_esp32_port("COM14") is None
+    assert detect_esp32_port("COM3") is None
+    assert detect_esp32_port() is None
+
+
 def test_decode_rejects_bad_messages():
-    for bad in [b"", b"not json\n", b"[]\n", b'{"type":"x"}\n', b'{"v":99,"type":"x","payload":{}}\n']:
-        try:
+    for bad in [b"", b"not json\n", b"[]\n", b'{"type":"x"}\n', b'{"v":99,"type":"x","payload":{}}\n',
+                b'{"v":true,"type":"launch","source":"device","payload":{"app":"calc","request_id":1}}']:
+        with pytest.raises(ValueError):
             decode_line(bad)
-            assert False, f"should reject {bad!r}"
-        except Exception:
-            pass
 
 
 def test_transport_send_and_receive():

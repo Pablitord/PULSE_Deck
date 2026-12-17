@@ -13,15 +13,15 @@ from typing import Any, Callable, Protocol
 
 try:
     from .config import (
-    ESP32_PORT_HINTS,
-    ESP32_USB_PIDS,
-    ESP32_USB_VIDS,
-    PROTOCOL_VERSION,
-    SERIAL_BAUDRATE,
-    SERIAL_READ_TIMEOUT_S,
-    SERIAL_RECONNECT_MAX_S,
-    SERIAL_RECONNECT_MIN_S,
-)
+        ESP32_PORT_HINTS,
+        ESP32_USB_PIDS,
+        ESP32_USB_VIDS,
+        PROTOCOL_VERSION,
+        SERIAL_BAUDRATE,
+        SERIAL_READ_TIMEOUT_S,
+        SERIAL_RECONNECT_MAX_S,
+        SERIAL_RECONNECT_MIN_S,
+    )
 except ImportError:  # pragma: no cover
     from config import (
         ESP32_PORT_HINTS,
@@ -90,7 +90,8 @@ def list_serial_ports() -> list[dict[str, Any]]:
 
 
 def detect_esp32_port(preferred: str | None = None) -> dict[str, Any] | None:
-    ports = list_serial_ports()
+    ports = [p for p in list_serial_ports()
+             if p.get("vid") in ESP32_USB_VIDS and p.get("pid") in ESP32_USB_PIDS]
     if not ports:
         return None
     if preferred:
@@ -99,15 +100,8 @@ def detect_esp32_port(preferred: str | None = None) -> dict[str, Any] | None:
                 p = dict(p)
                 p["score"] = score_port(p) + 1000
                 return p
-    ranked = []
-    for p in ports:
-        s = score_port(p)
-        if s > 0:
-            item = dict(p)
-            item["score"] = s
-            ranked.append(item)
-    if not ranked:
         return None
+    ranked = [dict(p, score=score_port(p)) for p in ports]
     ranked.sort(key=lambda x: (x["score"], str(x.get("device"))), reverse=True)
     return ranked[0]
 
@@ -138,7 +132,7 @@ def decode_line(line: bytes | str) -> dict[str, Any]:
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("mensaje JSON no es objeto")
-    if data.get("v") != PROTOCOL_VERSION:
+    if type(data.get("v")) is not int or data["v"] != PROTOCOL_VERSION:
         raise ValueError(f"version de protocolo no soportada: {data.get('v')!r}")
     msg_type = data.get("type")
     if not isinstance(msg_type, str) or not msg_type:
@@ -184,6 +178,7 @@ class SerialTransport:
         self._rx_count = 0
         self._tx_count = 0
         self._reconnect_delay = reconnect_min_s
+        self.connection_id = 0
 
     @property
     def connected(self) -> bool:
@@ -271,6 +266,7 @@ class SerialTransport:
                 write_timeout=1,
             )
             with self._lock:
+                self.connection_id += 1
                 self._serial = ser
                 self._connected_port = device
                 self._last_error = None

@@ -75,14 +75,14 @@ bool read(uint16_t& x, uint16_t& y) {
     return false;
   }
 
-  // Provisional landscape mapping; diagnose raw values before calibrating.
+  // USB right: rotate the native portrait plane CCW (MADCTL MX | MV | BGR).
   const uint16_t rawX = (static_cast<uint16_t>(xh & 0x0F) << 8) | xl;
   const uint16_t rawY = (static_cast<uint16_t>(yh & 0x0F) << 8) | yl;
   rawX_ = rawX;
   rawY_ = rawY;
 
-  int32_t lx = static_cast<int32_t>(PULSE_SCREEN_W - 1) - rawY;
-  int32_t ly = rawX;
+  int32_t lx = rawY;
+  int32_t ly = static_cast<int32_t>(PULSE_SCREEN_H - 1) - rawX;
   if (lx < 0) lx = 0;
   if (ly < 0) ly = 0;
   if (lx >= PULSE_SCREEN_W) lx = PULSE_SCREEN_W - 1;

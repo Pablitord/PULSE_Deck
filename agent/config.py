@@ -7,7 +7,7 @@ from __future__ import annotations
 
 PROTOCOL_VERSION = 1
 DEVICE_NAME = "PULSE Deck"
-AGENT_VERSION = "0.2.0"
+AGENT_VERSION = "0.6.0"
 
 # Monitor intervals (seconds).
 CODEX_INTERVAL_S = 60

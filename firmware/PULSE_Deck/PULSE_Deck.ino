@@ -33,7 +33,6 @@ void setup() {
   gProto.begin();
   delay(150);
   Serial.println();
-  Serial.println("[BOOT] PULSE Deck phase2");
   Serial.printf("[BOOT] FW %s | %dx%d landscape\n", PULSE_FW_VERSION, PULSE_SCREEN_W, PULSE_SCREEN_H);
 
   PulseUi::begin();
@@ -100,7 +99,7 @@ void loop() {
   }
 
   // UI refresh: on changes or every 1s for clock; LVGL tick handled inside.
-  if (statusUpdated || clockUpdated || (now - gLastClockUiMs >= PULSE_CLOCK_TICK_MS)) {
+  if (statusUpdated || clockUpdated || PulseUi::needsUpdate() || (now - gLastClockUiMs >= PULSE_CLOCK_TICK_MS)) {
     PulseUi::update(gState, gClock, statusUpdated);
     gLastClockUiMs = now;
   }

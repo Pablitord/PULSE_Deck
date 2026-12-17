@@ -1,15 +1,9 @@
 #include "pulse_protocol.h"
 #include "pulse_ui.h"
 #include <string.h>
-#include <time.h>
 
 namespace {
 static bool isObject(JsonVariantConst v) { return v.is<JsonObjectConst>(); }
-
-static const char* safeStr(JsonVariantConst v, const char* fallback = "") {
-  const char* s = v.as<const char*>();
-  return s ? s : fallback;
-}
 
 static float clampPercent(float v) {
   if (isnan(v) || isinf(v)) return 0.0f;
@@ -84,71 +78,26 @@ void PulseSerialProtocol::copyStr(char* dst, size_t dstSize, JsonVariantConst sr
   dst[dstSize - 1] = '\0';
 }
 
-void PulseSerialProtocol::parseIsoUtc(const char* iso, PulseClock& clock) {
-  // Expected: 2026-12-14T23:04:07.123456-05:00 or Z
+void PulseSerialProtocol::sendLaunch(const char* app, uint32_t request) {
+  // app comes from the compiled catalog, not a user-entered path.
+  Serial.printf("{\"v\":1,\"type\":\"launch\",\"source\":\"device\","
+                "\"payload\":{\"app\":\"%s\",\"request_id\":%lu}}\n",
+                app, static_cast<unsigned long>(request));
+}
+
+void PulseSerialProtocol::parseLocalTime(const char* iso, PulseClock& clock) {
+  // Both ts and resets_at already contain the laptop's local wall time.
   if (!iso || strlen(iso) < 19) return;
   int y=0,mo=0,d=0,h=0,mi=0,s=0;
   if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) != 6) return;
-  // Parse timezone offset if present.
-  int tzSign = 0, tzH = 0, tzM = 0;
-  const char* tz = nullptr;
-  const char* plus = strrchr(iso, '+');
-  const char* minus = strrchr(iso, '-');
-  // minus may appear in date; timezone minus appears at pos >= 19
-  if (plus && plus - iso >= 19) { tz = plus; tzSign = 1; }
-  else if (minus && minus - iso >= 19) { tz = minus; tzSign = -1; }
-  if (tz && strlen(tz) >= 6) {
-    tzH = atoi(tz + 1);
-    tzM = atoi(tz + 4);
-  } else if (iso[strlen(iso)-1] == 'Z') {
-    tzSign = 0; tzH = 0; tzM = 0;
-  }
-
-  tm t = {};
-  t.tm_year = y - 1900;
-  t.tm_mon = mo - 1;
-  t.tm_mday = d;
-  t.tm_hour = h;
-  t.tm_min = mi;
-  t.tm_sec = s;
-  // Convert parsed local time with offset to epoch, then back to local by applying same offset.
-  // mktime uses local system timezone; to avoid that, compute epoch manually in UTC then add offset back.
-  // Manual UTC epoch:
-  auto daysFromCivil = [](int y_, unsigned m_, unsigned d_) -> int64_t {
-    y_ -= m_ <= 2;
-    const int era = (y_ >= 0 ? y_ : y_ - 399) / 400;
-    const unsigned yoe = static_cast<unsigned>(y_ - era * 400);
-    const unsigned doy = (153 * (m_ + (m_ > 2 ? -3 : 9)) + 2) / 5 + d_ - 1;
-    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + static_cast<int64_t>(doe) - 719468;
-  };
-  int64_t days = daysFromCivil(y, static_cast<unsigned>(mo), static_cast<unsigned>(d));
-  int64_t utcSeconds = days * 86400LL + h * 3600LL + mi * 60LL + s;
-  int64_t offsetSeconds = static_cast<int64_t>(tzSign) * (tzH * 3600LL + tzM * 60LL);
-  int64_t localSeconds = utcSeconds + offsetSeconds; // display in agent-local time
-  // Convert localSeconds back to civil date/time (UTC representation of local wall clock).
-  auto civilFromDays = [](int64_t z, int& yy, unsigned& mm, unsigned& dd) {
-    z += 719468;
-    const int era = static_cast<int>((z >= 0 ? z : z - 146096) / 146097);
-    const unsigned doe = static_cast<unsigned>(z - era * 146097);
-    const unsigned yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
-    yy = static_cast<int>(yoe) + era * 400;
-    const unsigned doy = doe - (365*yoe + yoe/4 - yoe/100);
-    const unsigned mp = (5*doy + 2)/153;
-    dd = doy - (153*mp+2)/5 + 1;
-    mm = mp + (mp < 10 ? 3 : -9);
-    yy += (mm <= 2);
-  };
-  if (localSeconds < 0) localSeconds = 0;
-  int yy; unsigned mm, dd;
-  civilFromDays(localSeconds / 86400LL, yy, mm, dd);
-  int64_t sod = localSeconds % 86400LL;
-  clock.year = static_cast<int16_t>(yy);
-  clock.month = static_cast<int8_t>(mm);
-  clock.day = static_cast<int8_t>(dd);
-  clock.hour = static_cast<int8_t>(sod / 3600);
-  clock.minute = static_cast<int8_t>((sod % 3600) / 60);
-  clock.second = static_cast<int8_t>(sod % 60);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 ||
+      mi < 0 || mi > 59 || s < 0 || s > 59) return;
+  clock.year = y;
+  clock.month = mo;
+  clock.day = d;
+  clock.hour = h;
+  clock.minute = mi;
+  clock.second = s;
   clock.valid = true;
   clock.syncedMillis = millis();
 }
@@ -171,11 +120,11 @@ void PulseSerialProtocol::handleLine(const char* line, size_t n, DeckState& stat
 
   // Use a generous document for status payloads.
   DynamicJsonDocument doc(PULSE_JSON_DOC_CAPACITY);
-  DeserializationError err = deserializeJson(doc, p, n, DeserializationOption::Filter(filter));
+  DeserializationError err = deserializeJson(doc, p, n - (p - line), DeserializationOption::Filter(filter));
   if (err) {
     // Try smaller/no-filter parse for simple messages.
     doc.clear();
-    err = deserializeJson(doc, p, n);
+    err = deserializeJson(doc, p, n - (p - line));
     if (err) {
       state.rxErrors++;
       return;
@@ -189,12 +138,19 @@ void PulseSerialProtocol::handleLine(const char* line, size_t n, DeckState& stat
 }
 
 static void parseLimit(JsonVariantConst src, CodexLimitView& out) {
+  out = CodexLimitView();
+  for (int i = 0; i < 7; ++i) {
+    int peak = src["peaks"][i] | -1;
+    if (peak >= 0 && peak <= 100) out.peaks[i] = peak;
+  }
   if (!isObject(src)) { out.present = false; return; }
-  if (src["remaining_percent"].isNull() && src["used_percent"].isNull()) { out.present = false; return; }
+  if (!src["remaining_percent"].is<float>() && !src["used_percent"].is<float>()) { out.present = false; return; }
   out.present = true;
-  out.usedPercent = clampPercent(src["used_percent"] | 0.0f);
-  out.remainingPercent = clampPercent(src["remaining_percent"] | 0.0f);
+  out.usedPercent = clampPercent(src["used_percent"].is<float>() ? src["used_percent"].as<float>()
+                                                                : 100.f - src["remaining_percent"].as<float>());
+  out.remainingPercent = 100.f - out.usedPercent;
   out.windowMinutes = src["window_minutes"] | 0;
+  out.resetSeconds = src["reset_seconds"] | -1;
   const char* r = src["resets_at"].as<const char*>();
   if (r) { strncpy(out.resetsAt, r, sizeof(out.resetsAt)-1); out.resetsAt[sizeof(out.resetsAt)-1]='\0'; }
   else out.resetsAt[0] = '\0';
@@ -203,7 +159,7 @@ static void parseLimit(JsonVariantConst src, CodexLimitView& out) {
 void PulseSerialProtocol::handleJson(JsonDocument& doc, DeckState& state, PulseClock& clock) {
   const int v = doc["v"] | 0;
   const char* type = doc["type"] | "";
-  if (v != PULSE_PROTOCOL_VERSION || !type[0]) {
+  if (v != PULSE_PROTOCOL_VERSION || !type[0] || !doc["payload"].is<JsonObject>()) {
     state.rxErrors++;
     return;
   }
@@ -213,11 +169,13 @@ void PulseSerialProtocol::handleJson(JsonDocument& doc, DeckState& state, PulseC
   state.agentOnline = true;
 
   const char* ts = doc["ts"].as<const char*>();
-  if (ts) parseIsoUtc(ts, clock), clockUpdated_ = true;
+  if (ts) parseLocalTime(ts, clock), clockUpdated_ = true;
 
   JsonVariantConst payload = doc["payload"];
   if (strcmp(type, "status") == 0) {
     handleStatus(payload, state, clock);
+  } else if (strcmp(type, "launch_result") == 0) {
+    PulseUi::launchResult(payload["request_id"] | 0UL, payload["result"] | "failed");
   } else if (strcmp(type, "hello_ack") == 0) {
     copyStr(state.lastAgentVersion, sizeof(state.lastAgentVersion), payload["version"]);
   } else if (strcmp(type, "heartbeat") == 0) {
@@ -242,10 +200,27 @@ void PulseSerialProtocol::handleJson(JsonDocument& doc, DeckState& state, PulseC
   }
 }
 
+static TaskView parseTask(JsonVariantConst data) {
+  TaskView task;
+  const char* value = data["state"] | "";
+  const char* names[] = {"unknown","idle","working","approval","input","done","failed","interrupted"};
+  for (unsigned i=0; i<sizeof(names)/sizeof(names[0]); ++i) {
+    if (strcmp(value, names[i]) == 0) task.phase = static_cast<TaskPhase>(i);
+  }
+  task.elapsed = data["elapsed"] | 0U;
+  task.event = data["event"] | 0U;
+  return task;
+}
+
 void PulseSerialProtocol::handleStatus(JsonVariantConst payload, DeckState& state, PulseClock& clock) {
   if (!isObject(payload)) { state.rxErrors++; return; }
 
   const char* agentVersion = payload["version"].as<const char*>();
+  state.launcher = payload["launcher"] | false;
+  state.tasks[0] = parseTask(payload["activity"]["opencode"]);
+  state.tasks[1] = parseTask(payload["activity"]["codex"]);
+  int weekday = payload["weekday"] | -1;
+  state.weekday = weekday >= 0 && weekday < 7 ? weekday : -1;
   if (agentVersion) copyStr(state.lastAgentVersion, sizeof(state.lastAgentVersion), payload["version"]);
 
   // Codex
@@ -255,7 +230,7 @@ void PulseSerialProtocol::handleStatus(JsonVariantConst payload, DeckState& stat
     const char* st = codex["status"] | "unknown";
     strncpy(c.status, st, sizeof(c.status)-1); c.status[sizeof(c.status)-1]='\0';
     c.stale = codex["stale"] | true;
-    c.hasData = !codex["data"].isNull();
+    c.hasData = isObject(codex["data"]) || c.hasData;
     copyStr(c.error, sizeof(c.error), codex["error"]);
     copyStr(c.updatedAt, sizeof(c.updatedAt), codex["updated_at"]);
     JsonVariantConst data = codex["data"];
@@ -266,11 +241,7 @@ void PulseSerialProtocol::handleStatus(JsonVariantConst payload, DeckState& stat
       parseLimit(data["secondary"], c.secondary);
       const char* upd = data["updated_at"].as<const char*>();
       if (upd) copyStr(c.updatedAt, sizeof(c.updatedAt), data["updated_at"]);
-    } else {
-      c.primary.present = false;
-      c.secondary.present = false;
-      c.plan[0] = '\0';
-    }
+    } else c.stale = true;
   }
 
   // OpenCode

@@ -7,16 +7,9 @@
 namespace PulseUi {
 void begin();
 void tick();
-void setBrightness(uint8_t percent);
-uint8_t brightness();
-void setSleepOption(uint8_t index);
-uint8_t sleepOptionIndex();
-uint32_t sleepTimeoutMs();
-void onUserActivity();
-bool isSleeping();
-void wake();
-void sleep();
 void markDirty(); // force refresh on next update
+bool needsUpdate();
+void launchResult(uint32_t request, const char* result);
 void setTouchDiagnostic(bool enabled);
 bool touchDiagnostic();
 uint32_t inputReads();

@@ -10,6 +10,7 @@ class PulseSerialProtocol {
   void poll(DeckState& state, PulseClock& clock);
   bool consumeStatusUpdated();
   bool consumeClockUpdated();
+  static void sendLaunch(const char* app, uint32_t request);
 
  private:
   static constexpr size_t kBufSize = PULSE_SERIAL_MAX_LINE;
@@ -25,5 +26,5 @@ class PulseSerialProtocol {
   void handleStatus(JsonVariantConst payload, DeckState& state, PulseClock& clock);
 
   static void copyStr(char* dst, size_t dstSize, JsonVariantConst src);
-  static void parseIsoUtc(const char* iso, PulseClock& clock);
+  static void parseLocalTime(const char* iso, PulseClock& clock);
 };
