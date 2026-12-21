@@ -81,13 +81,14 @@ class OpenCodeActivity(Activity):
 # Match only the envelope at the beginning of a new rollout record. Never
 # deserialize messages, tool arguments, or model output into the monitor.
 EVENT = re.compile(
-    rb'^\s*\{\s*"timestamp"\s*:\s*"([0-9T:.+Z-]+)"\s*,\s*"type"\s*:\s*"event_msg"'
+    rb'^\s*\{\s*"timestamp"\s*:\s*"([0-9T:.+Z-]+)"\s*,'
+    rb'(?:\s*"ordinal"\s*:\s*[0-9]+\s*,)?\s*"type"\s*:\s*"event_msg"'
     rb'\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"([a-z_]+)"'
 )
 
 
 class CodexActivity(Activity):
-    """Tail new local CLI events only. No connection to a running chat is needed."""
+    """Recover recent open turns, then tail local CLI event envelopes."""
 
     def __init__(self, root=None):
         super().__init__()
@@ -107,14 +108,15 @@ class CodexActivity(Activity):
             stamp = datetime.fromisoformat(match[1].decode("ascii")).timestamp()
         except (ValueError, OverflowError, OSError):
             return
-        if stamp < self.since or stamp > time.time() + 10:
+        if stamp < self.since - 6*3600 or stamp > time.time() + 10:
             return
         kind = match[2]
         if kind == b"task_started":
             self.running[path] = stamp
         elif kind in (b"task_complete", b"turn_aborted", b"error", b"task_failed"):
             start = self.running.pop(path, 0)
-            if not start:
+            # A historical end clears its start without replaying the alert.
+            if not start or stamp < self.since or stamp < start:
                 return
             phase = {b"task_complete": "done", b"turn_aborted": "interrupted"}.get(kind, "failed")
             if not self.last or stamp >= self.last[0]:
@@ -130,27 +132,35 @@ class CodexActivity(Activity):
             return
         with path.open("rb") as stream:
             stream.seek(pos)
-            chunk = stream.read(512 * 1024)
-        pieces = chunk.split(b"\n")
-        for piece in pieces[:-1]:
-            self._event(path, (prefix + piece[:256])[:256])
-            prefix = b""
-        self.offsets[path] = (pos + len(chunk), (prefix + pieces[-1][:256])[:256])
+            # Drain the snapshot before publishing: a later chunk may close
+            # a turn that appeared active in the first chunk.
+            while pos < size:
+                chunk = stream.read(min(size - pos, 512 * 1024))
+                if not chunk:
+                    break
+                pieces = chunk.split(b"\n")
+                for piece in pieces[:-1]:
+                    self._event(path, (prefix + piece[:256])[:256])
+                    prefix = b""
+                prefix = (prefix + pieces[-1][:256])[:256]
+                pos += len(chunk)
+        self.offsets[path] = (pos, prefix)
 
     def poll(self):
         if not self.root.is_dir():
             self.publish("unknown")
             return
         now = time.time()
-        # Check dormant files once a minute; only tail files changed since
-        # startup. A resumed session begins at the previously known EOF.
+        # Check dormant files once a minute. At startup inspect only a
+        # bounded tail of recently updated sessions, including older folders.
         if now >= self.scan_at:
             sizes = {}
             for path in self.root.glob("*/*/*/rollout-*.jsonl"):
                 stat = path.stat()
                 sizes[path] = stat.st_size
-                if stat.st_mtime >= self.since and path not in self.offsets:
-                    self.offsets[path] = (self.previous_sizes.get(path, 0), b"")
+                if stat.st_mtime >= self.since - 300 and path not in self.offsets:
+                    pos = self.previous_sizes.get(path, max(0, stat.st_size - 4*1024*1024))
+                    self.offsets[path] = (pos, b"")
                 elif stat.st_mtime < now-3600 and path not in self.running:
                     self.offsets.pop(path, None)
             self.previous_sizes = sizes

@@ -245,9 +245,12 @@ datos de ejemplo. Añadir `--rebuild` al cambiar la configuración LVGL.
 
 - `context.used_percent` de OpenCode es **estimación** (tokens de contexto / límite modelo), no cuota proveedor.
 - `quota` OpenCode se reporta `null` (no disponible de forma fiable).
-- Los avisos de Codex dependen de que existan registros locales de sesiones
-  (`~/.codex/sessions` o `CODEX_HOME`). Sin registros se muestra «Sin señal»;
-  no se crean conversaciones ni se consultan prompts para probarlo.
+- Los avisos de Codex CLI funcionan también desde la terminal de IntelliJ si
+  el agente y la CLI usan la misma carpeta (`~/.codex/sessions` o
+  `CODEX_HOME/sessions`). Se admiten eventos con y sin `ordinal`. Al arrancar,
+  el agente busca tareas abiertas en los últimos 4 MiB de cada registro
+  actualizado en los últimos cinco minutos. No repite avisos de tareas ya
+  cerradas. Si no existe la carpeta de sesiones, se muestra «Sin señal».
 - Un aviso se anuncia una sola vez y solo durante unos segundos. Si el Deck o
   el agente están desconectados en ese momento, no se reproduce al reconectar.
 - Mapeo táctil USB a la derecha confirmado por el usuario en la versión 0.4.0.

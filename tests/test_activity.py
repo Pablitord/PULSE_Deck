@@ -1,5 +1,6 @@
 """Only synthetic events; no live API, prompt, conversation or serial port."""
 import json
+import os
 from datetime import date, datetime, timezone
 from unittest.mock import Mock
 
@@ -111,6 +112,32 @@ def test_codex_only_tails_new_envelopes_and_handles_split_lines(tmp_path, clock)
     a.poll()
     assert a.view()["state"] == "interrupted" and a.view()["elapsed"] == 9
     assert set(a.view()) == {"state", "elapsed", "event"}
+
+
+def test_codex_ordinal_recovers_only_open_turn_at_startup(tmp_path, clock):
+    path = tmp_path / date.today().strftime("%Y/%m/%d") / "rollout-cli.jsonl"
+    path.parent.mkdir(parents=True)
+
+    def event(n, kind, offset):
+        ts = datetime.fromtimestamp(clock[0]+offset, timezone.utc).isoformat()
+        return json.dumps({"timestamp": ts, "ordinal": n, "type": "event_msg",
+                           "payload": {"type": kind}}) + "\n"
+
+    history = event(1, "task_started", -90) + "x"*530000 + "\n" + event(2, "task_complete", -70)
+    path.write_text(history)
+    os.utime(path, (clock[0], clock[0]))
+    a = CodexActivity(tmp_path)
+    a.poll()
+    assert a.view()["state"] == "idle" and not a.view()["event"]
+    path.write_text(history + event(3, "task_started", -30))
+    os.utime(path, (clock[0], clock[0]))
+    a = CodexActivity(tmp_path)
+    a.poll()
+    assert a.view()["state"] == "working" and a.view()["elapsed"] == 30
+    with path.open("a") as f:
+        f.write(event(4, "task_complete", 0))
+    a.poll()
+    assert a.view()["state"] == "done" and a.view()["elapsed"] == 30
 
 
 def test_diagnostic_never_announces_tasks():
