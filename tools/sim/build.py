@@ -33,7 +33,8 @@ subprocess.run([exe], cwd=OUT, check=True)
 from PIL import Image
 pages = []
 for name in ("codex", "history", "desktop", "weekly", "low", "status", "apps", "more", "context", "offline",
-             "activity", "notice", "question", "error"):
+             "activity", "notice", "question", "error", "home", "home-light", "light", "equipment",
+             "silent", "limits-light", "diagnostics", "apps-light"):
     page = Image.open(OUT / (name + ".ppm"))
     pages.append(page)
     page.save(OUT / (name + ".png"))
@@ -43,3 +44,4 @@ for i, page in enumerate(pages):
 preview.resize((1328, preview.height*2), Image.Resampling.NEAREST).save(OUT / "preview.png")
 preview.crop((0, 0, 664, 504)).resize((1328, 1008), Image.Resampling.NEAREST).save(OUT / "codex-deck.png")
 preview.crop((0, 1240, 664, 1744)).resize((1328, 1008), Image.Resampling.NEAREST).save(OUT / "notifications.png")
+preview.crop((0, 1736, 664, 2488)).resize((1328, 1504), Image.Resampling.NEAREST).save(OUT / "settings.png")

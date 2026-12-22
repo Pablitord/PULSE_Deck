@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ from win32com.shell import shell, shellcon
 from .config import AGENT_VERSION, DEVICE_NAME, DISPLAY_INTERVAL_S
 from .history import UsageHistory
 from .main import PulseAgent
+from .preferences import Preferences, PROFILES
 from .serial_transport import SerialTransport
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +27,7 @@ ICON = ROOT / "agent" / "pulse.ico"
 WINDOW = "PulseDeckTray"
 TRAY = con.WM_APP + 1
 STOPPED = con.WM_APP + 2
-PAUSE, RESTART, AUTOSTART, EXIT, ALERTS = range(1, 6)
+PAUSE, RESTART, AUTOSTART, EXIT, ALERTS, SETTINGS, PROFILE = range(1, 8)
 
 
 def shortcut(folder: int) -> Path:
@@ -51,7 +53,9 @@ def set_shortcut(folder: int, enabled: bool) -> None:
 class Tray:
     def __init__(self, health_log: str | None):
         self.health_log = health_log
-        self.notifications = True
+        self.preferences = Preferences()
+        self.editor = None
+        self.focus = threading.Event()
         self.agent = None
         self.stopping = False
         self.tip = ""
@@ -65,8 +69,7 @@ class Tray:
         self.icon = gui.LoadImage(0, str(ICON), con.IMAGE_ICON, 32, 32, con.LR_LOADFROMFILE)
 
     def start(self):
-        self.agent = PulseAgent(serial=SerialTransport(), history=UsageHistory())
-        self.agent.notifications = self.notifications
+        self.agent = PulseAgent(serial=SerialTransport(), history=UsageHistory(), preferences=self.preferences)
         if self.health_log:
             self.agent.enable_health_log(self.health_log)
         self.agent.start()
@@ -100,7 +103,13 @@ class Tray:
             disabled = con.MF_GRAYED if self.stopping else 0
             gui.AppendMenu(menu, disabled, PAUSE, "Pausar" if self.agent else "Reanudar")
             gui.AppendMenu(menu, disabled, RESTART, "Reiniciar agente")
-            gui.AppendMenu(menu, con.MF_CHECKED if self.notifications else 0, ALERTS, "Avisos de IA")
+            gui.AppendMenu(menu, con.MF_CHECKED if self.preferences.current["alerts"] else 0, ALERTS, "Avisos de IA")
+            gui.AppendMenu(menu, con.MF_SEPARATOR, 0, "")
+            for i, name in enumerate(PROFILES):
+                checked = con.MF_CHECKED if name == self.preferences.data["profile"] else 0
+                gui.AppendMenu(menu, checked, PROFILE+i, "Perfil · " + name)
+            gui.AppendMenu(menu, 0, SETTINGS, "Configuración…")
+            gui.AppendMenu(menu, con.MF_SEPARATOR, 0, "")
             checked = con.MF_CHECKED if shortcut(shellcon.CSIDL_STARTUP).exists() else 0
             gui.AppendMenu(menu, checked, AUTOSTART, "Iniciar con Windows")
             gui.AppendMenu(menu, con.MF_SEPARATOR, 0, "")
@@ -115,10 +124,20 @@ class Tray:
     def command(self, action):
         if action == EXIT:
             gui.DestroyWindow(self.hwnd)
-        elif action == ALERTS:
-            self.notifications = not self.notifications
-            if self.agent:
-                self.agent.notifications = self.notifications
+        elif action == SETTINGS:
+            if self.editor and self.editor.is_alive():
+                self.focus.set()
+            else:
+                from .configurator import edit
+                self.editor = threading.Thread(target=edit, args=(self.preferences, self.focus), daemon=True)
+                self.editor.start()
+        elif action == ALERTS or PROFILE <= action < PROFILE+len(PROFILES):
+            name = self.preferences.data["profile"]
+            try:
+                self.preferences.save({name: {"alerts": not self.preferences.current["alerts"]}}
+                                      if action == ALERTS else {"profile": PROFILES[action-PROFILE]})
+            except OSError as exc:
+                gui.MessageBox(self.hwnd, str(exc), DEVICE_NAME, con.MB_ICONERROR)
         elif action == AUTOSTART:
             folder = shellcon.CSIDL_STARTUP
             try:
@@ -196,6 +215,7 @@ def main():
     if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
         return
     try:
+        ctypes.windll.user32.SetProcessDPIAware()
         Tray(args.health_log).run()
     finally:
         mutex.Close()

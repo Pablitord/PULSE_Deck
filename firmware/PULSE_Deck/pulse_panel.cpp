@@ -53,8 +53,8 @@ void begin() {
 }
 
 void setBacklight(uint8_t percent) {
-  (void)percent;
-  percent = 100; // diagnostics: fixed light, no touch-controlled PWM
+  if (percent < PULSE_BRIGHTNESS_MIN) percent = PULSE_BRIGHTNESS_MIN;
+  if (percent > 100) percent = 100;
   backlightPercent_ = percent;
   if (sleeping_) return;
   const uint32_t duty = (static_cast<uint32_t>(percent) * 255U) / 100U;
@@ -66,7 +66,7 @@ uint8_t backlight() { return backlightPercent_; }
 void setSleeping(bool sleeping) {
   (void)sleeping;
   sleeping_ = false;
-  ledcWrite(Pins::PIN_TFT_BL, 255);
+  setBacklight(backlightPercent_);
 }
 
 bool isSleeping() { return sleeping_; }

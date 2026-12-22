@@ -7,7 +7,7 @@ en la sesión de Windows del usuario. Spotify es un acceso normal.
 Este directorio contiene el **agente de escritorio** (Python) y el **firmware**
 de la ESP32-S3. El firmware **no se flashea** sin autorización explícita.
 
-## Uso (0.6.0)
+## Uso (firmware 0.7.1 y agente 0.7.0)
 
 Después de instalar el agente de bandeja basta iniciar sesión en Windows y
 conectar el Deck por USB. Puede conectarse antes o después del inicio de
@@ -15,6 +15,11 @@ sesión. El punto verde junto a **USB** indica comunicación con el agente.
 El firmware arranca al recibir alimentación; el reloj se sincroniza con
 Windows y las aplicaciones se abren en la sesión del usuario.
 
+- **IA:** abre directamente el resumen con hora, fecha, perfil, estado y
+  duración de las tareas y cuotas libres. Toca **OpenCode** para ver su
+  contexto estimado y vuelve con la flecha o pulsando **IA**. Toca **Codex**
+  o una de las cuotas para abrir Codex, o el perfil para abrir Deck. La línea
+  inferior recuerda el último cambio de actividad observado desde el arranque.
 - **Apps:** toca una vez para abrir. Desliza horizontalmente o toca otra vez
   Apps para cambiar de página. Los puntos inferiores indican la página.
   El mensaje de confirmación significa que Windows aceptó la solicitud;
@@ -22,7 +27,7 @@ Windows y las aplicaciones se abren en la sesión del usuario.
 - **Codex:** los anillos indican la cuota libre de 5 horas y semanal. Cambian
   a naranja por debajo del 20 % y a rojo por debajo del 10 %. Muestra consumo,
   tiempo hasta la renovación y hora local. Se consulta `account/rateLimits/read`
-  cada 60 segundos sin enviar prompts. Cuando la cuota está completa, se
+  cada 60 segundos por defecto sin enviar prompts. Cuando la cuota está completa, se
   oculta la cuenta regresiva.
 - **Historial:** toca una tarjeta para ver el máximo porcentaje usado observado
   cada día para esa ventana y la fecha y hora de renovación. Pulsa la flecha
@@ -32,18 +37,20 @@ Windows y las aplicaciones se abren en la sesión del usuario.
   Solo persisten las fechas y los dos máximos de los últimos siete días en
   `.pulse/codex-peaks.json`, excluido de Git. Se empieza a registrar al
   ejecutar la versión 0.5.0 y se actualiza con lecturas correctas del agente.
-- **IA:** actividad de OpenCode y Codex, más el contexto estimado de OpenCode.
-  Cada tarjeta muestra el estado y, mientras trabaja, el tiempo transcurrido.
-  Los avisos aparecen como una banda temporal sobre cualquier vista, incluido
+- **Avisos de IA:** aparecen como una banda temporal sobre cualquier vista, incluido
   el modo escritorio: trabajo en curso, permiso pendiente, espera de respuesta,
   tarea terminada, error o interrupción. Tocar un aviso solo lo cierra; nunca
   abre la aplicación que hay debajo ni responde una solicitud de OpenCode.
   Los avisos repetidos se suprimen y un evento antiguo no se anuncia al
   reconectar. Desde la bandeja se pueden desactivar con **Avisos de IA**.
+- **Deck:** ajusta el brillo con **− / +** (10–100 %), toca **Tema** para
+  alternar entre claro y oscuro o **Acento** para cambiar de color. **Equipo**
+  muestra versiones, pantalla, contador táctil y brillo. Los cambios se guardan
+  en el perfil activo de Windows al estar conectado al agente 0.7.0; sin
+  conexión son temporales. La pantalla permanece encendida.
 - **Deck → Modo escritorio:** reloj, fecha, cuotas disponibles y el estado de
-  actividad más prioritario. También aparece automáticamente tras tres minutos
-  sin tocar la pantalla si la hora ya se sincronizó. El primer toque solo vuelve
-  a la vista anterior. Brillo fijo, sin suspensión.
+  actividad más prioritario. Aparece tras el intervalo de inactividad elegido
+  si la hora ya se sincronizó. El primer toque solo vuelve a la vista anterior.
 
 OpenCode se consulta mediante su API local autenticada; los permisos y
 formularios pendientes se consultan por sesión activa. Codex se lee de forma
@@ -86,7 +93,7 @@ PULSE_Deck/
       pulse_panel.h/.cpp         # TFT_eSPI + init ILI9341V + backlight
       pulse_touch.h/.cpp         # FT6336G + mapeo landscape
       pulse_protocol.h/.cpp      # parser JSONL v1 (serial)
-      pulse_ui.h/.cpp            # UI LVGL (4 vistas + modo escritorio)
+      pulse_ui.h/.cpp            # UI LVGL (Apps, Codex, IA, Deck y modo escritorio)
       deck_icons.h/.cpp          # iconos RGB565 con transparencia
       deck_fonts.cpp             # caracteres españoles para Montserrat
       lv_conf.h                  # config LVGL 8.3
@@ -135,6 +142,33 @@ Para quitar ambos accesos, sal del agente y ejecuta:
 ```powershell
 .\.venv\Scripts\python.exe -m agent.desktop --uninstall
 ```
+
+### Configuración y perfiles
+
+Abre **PULSE Deck → Configuración…** en la bandeja. Selecciona un perfil,
+edita sus opciones y pulsa **Guardar y activar**. Puedes cambiar de perfil
+directamente en la bandeja. Los cambios se aplican sin reiniciar el agente;
+la pantalla inicial se elige al arrancar el Deck.
+
+| Perfil | Ajustes iniciales |
+|---|---|
+| Trabajo | Brillo 100 %, avisos 8 s, escritorio tras 3 min. |
+| Silencioso | Brillo 40 %, sin bandas ni animación, escritorio tras 1 min. Las tarjetas siguen actualizándose. |
+| Diagnóstico | Escritorio manual, avisos 12 s y cuotas cada 30 s. El resumen indica segundos desde el último estado y errores RX. No activa el diagnóstico táctil. |
+
+- **Pantalla:** inicio en IA · Resumen o Apps, tema, acento, brillo, símbolos
+  o puntos, animación de trabajo y escritorio manual o tras 1–30 min.
+- **Actividad:** avisos de 3 a 15 s (inicio de tarea: 3 s), intervalo de
+  OpenCode de 5 a 15 s y de cuotas Codex de 30 a 300 s.
+- **Aplicaciones:** asigna un ejecutable local a uno de los 24 accesos o
+  restaura su destino original. Se comparten entre perfiles y mantienen
+  el icono y nombre del firmware.
+
+El agente guarda preferencias en `.pulse/settings.json`, excluido de Git.
+**Restablecer perfil** recupera los valores iniciales del perfil seleccionado;
+guarda para confirmar. Los destinos personalizados solo se usan en Windows.
+El agente 0.7.0 funciona con firmware 0.6.0; para cambiar el aspecto de la
+pantalla se requiere firmware 0.7.0.
 
 ### Diagnóstico por consola
 
@@ -192,6 +226,10 @@ ya están incluidos en el firmware; no se transmiten imágenes por USB.
   `event` solo es distinto de cero para un aviso reciente. Si falta la
   fuente, `state` es `unknown` y no se inventa actividad. Este bloque no
   contiene prompts, mensajes ni historial.
+- `status.payload.settings` contiene `profile`, `brightness`, `light`, `accent`,
+  `symbols`, `motion`, `home`, `idle` (minutos, 0 = manual), `banner` (segundos)
+  y `alerts`. El Deck puede enviar `display_setting` con `{profile,key,value}`
+  exclusivamente para brillo, tema y acento del perfil activo.
 
 Ejemplo:
 
@@ -229,7 +267,8 @@ Las pruebas de actividad usan eventos sintéticos: no consultan sesiones
 reales, no envían prompts y no abren el puerto serial. El simulador opcional
 en Windows usa el mismo LVGL, parser y UI, con puerto, panel y entrada
 simulados. Genera `tools/sim/build/preview.png` y `notifications.png` con
-datos de ejemplo. Añadir `--rebuild` al cambiar la configuración LVGL.
+datos de ejemplo. `settings.png` compara resumen, ajustes y tarjetas en ambos
+temas. Añadir `--rebuild` al cambiar la configuración LVGL.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install ziglang==0.14.1 Pillow

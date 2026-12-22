@@ -19,19 +19,31 @@ constexpr uint32_t SKY = 0x63CFFF, LILAC = 0xB59AFF, MINT = 0x58E8BC, WARN = 0xF
 constexpr int RAIL_W = 52, WIDTH = 320 - RAIL_W, PER_PAGE = 12;
 constexpr int PAGES = kAppCount / PER_PAGE;
 static_assert(kAppCount == 2 * PER_PAGE && LV_COLOR_DEPTH == 16 && !LV_COLOR_16_SWAP);
-enum View { APPS, LIMITS, CONTEXT, STATUS, VIEW_COUNT };
+enum View { APPS, LIMITS, AI, STATUS, VIEW_COUNT };
+DisplaySettings prefs;
+const char* profiles[] = {"Trabajo", "Silencioso", "Diagnóstico"};
+const char* accents[] = {"Azul", "Violeta", "Turquesa", "Coral"};
+uint32_t editUntil = 0;
+bool firstSettings = true, rebuild = false, infoOpen = false;
+bool working[2] = {};
+lv_obj_t *controls, *infoPage, *brightness, *brightnessBar, *themeName, *accentName, *profileName;
+lv_obj_t *homeTime, *homeDate, *homeProfile, *homeLine[2], *homeElapsed[2], *homeIcon[2], *homeDot[2];
+lv_obj_t *homeQuota[2], *homeBars[2], *homeRecent;
+TaskPhase previousPhase[2] = {}, lastPhase = TaskPhase::Unknown;
+int lastProvider = -1;
+char lastTime[8] = {}, localTime[8] = "--:--";
 
 lv_disp_draw_buf_t drawBuf;
 lv_color_t pixels[PULSE_SCREEN_W * 20];
 lv_disp_drv_t display;
 lv_indev_drv_t pointer;
 lv_obj_t *views[VIEW_COUNT], *nav[VIEW_COUNT], *navText[VIEW_COUNT], *navGlyph[VIEW_COUNT];
-lv_obj_t *clockText, *linkText, *linkDot, *dots[PAGES], *feedback;
+lv_obj_t *clockText, *brand, *linkText, *linkDot, *dots[PAGES], *feedback;
 lv_obj_t *icons[PER_PAGE], *names[PER_PAGE];
 lv_img_dsc_t images[kAppCount];
 lv_obj_t *summary, *plan, *limitStatus, *model, *provider, *session, *tokenText, *contextBar, *contextStatus;
 lv_obj_t *statusRows[5];
-lv_obj_t *activity, *contextDetail, *taskLine[2], *taskTime[2], *taskMark[2];
+lv_obj_t *aiSummary, *contextDetail;
 lv_obj_t *banner, *bannerTitle, *bannerText, *bannerMark, *deskHint, *aiDot;
 const char* providers[] = {"OpenCode", "Codex"};
 uint32_t seen[2] = {}, bannerUntil = 0;
@@ -49,7 +61,7 @@ int detail = -1;
 bool deskActive = false, clockReady = false;
 uint32_t lastInput = 0;
 
-View current = APPS;
+View current = AI;
 int page = 0;
 bool dirty = true, diagnostic = false, pressed = false, dragged = false;
 bool online = false, launchEnabled = false;
@@ -58,7 +70,31 @@ uint32_t reads = 0, presses = 0, releases = 0, clicks = 0;
 uint32_t pending = 0, sentAt = 0, feedbackUntil = 0;
 const char* pendingLabel = nullptr;
 
-lv_color_t col(uint32_t color) { return lv_color_hex(color); }
+lv_color_t col(uint32_t color) {
+  static const uint32_t accent[2][4] = {
+    {SKY, 0xCAAAFF, 0x43DED5, 0xFF9986}, {0x0064AA, 0x7536BC, 0x00736B, 0xB13D23}
+  };
+  if (color == SKY) return lv_color_hex(accent[prefs.light][prefs.accent]);
+  if (color == LILAC && prefs.accent == 1) return lv_color_hex(accent[prefs.light][0]);
+  if (prefs.light) {
+    switch (color) {
+      case BG: color = 0xEDF2F9; break;
+      case RAIL: color = 0xE0E8F3; break;
+      case CARD: color = 0xFFFFFF; break;
+      case TEXT: color = 0x102038; break;
+      case SECONDARY: color = 0x3B526E; break;
+      case MUTED: color = 0x526684; break;
+      case LILAC: color = 0x6844BE; break;
+      case MINT: color = 0x00724F; break;
+      case WARN: color = 0x9E5000; break;
+      case 0xFF647A: color = 0xB51D43; break;
+      case 0x203754: case 0x202C44: color = 0xD1E4FC; break;
+      case 0x2A4169: color = 0xB5CDF0; break;
+      case 0x30394C: case 0x303B54: color = 0xD6E0ED; break;
+    }
+  }
+  return lv_color_hex(color);
+}
 
 void visible(lv_obj_t* obj, bool show) {
   if (show) lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
@@ -143,11 +179,23 @@ void setPage(int next) {
   }
 }
 
+bool showingSummary() { return current == AI && !contextOpen; }
+
+void setContext(bool open) {
+  contextOpen = open;
+  visible(aiSummary, !open);
+  visible(contextDetail, open);
+  visible(clockText, !showingSummary());
+  visible(brand, showingSummary());
+  dirty = true;
+}
+
 void show(View view) {
   current = view;
-  contextOpen = false;
-  visible(activity, true);
-  visible(contextDetail, false);
+  infoOpen = false;
+  visible(infoPage, false);
+  visible(controls, true);
+  setContext(false);
   detail = -1;
   visible(summary, true);
   visible(history, false);
@@ -220,6 +268,7 @@ void buildApps(lv_obj_t* root) {
 void buildRail(lv_obj_t* root) {
   auto rail = box(root, 0, 0, RAIL_W, 240, RAIL);
   clockText = label(rail, 0, 7, RAIL_W, &lv_font_montserrat_14, TEXT, "--:--", LV_TEXT_ALIGN_CENTER);
+  brand = label(rail, 0, 8, RAIL_W, &lv_font_montserrat_12, SKY, "PULSE", LV_TEXT_ALIGN_CENTER);
   linkDot = box(rail, 9, 30, 6, 6, WARN, 3);
   linkText = label(rail, 19, 27, 32, &lv_font_montserrat_10, SECONDARY, "USB");
   const char* title[] = {"Apps", "Codex", "IA", "Deck"};
@@ -229,7 +278,7 @@ void buildRail(lv_obj_t* root) {
     navGlyph[i] = label(nav[i], 0, 4, 46, &lv_font_montserrat_20, MUTED, glyph[i], LV_TEXT_ALIGN_CENTER);
     navText[i] = label(nav[i], 0, 30, 46, &lv_font_montserrat_10, SECONDARY, title[i], LV_TEXT_ALIGN_CENTER);
   }
-  aiDot = box(nav[CONTEXT], 36, 4, 7, 7, SKY, 4);
+  aiDot = box(nav[AI], 36, 4, 7, 7, SKY, 4);
   visible(aiDot, false);
 }
 
@@ -293,25 +342,10 @@ void buildLimits(lv_obj_t* root) {
 void toggleContext(lv_event_t*) {
   if (dragged) return;
   ++clicks;
-  contextOpen = !contextOpen;
-  visible(activity, !contextOpen);
-  visible(contextDetail, contextOpen);
-  dirty = true;
+  setContext(!contextOpen);
 }
 
 void buildContext(lv_obj_t* parent) {
-  activity = box(parent, 0, 0, WIDTH, 240, BG);
-  label(activity, 12, 8, 245, &lv_font_montserrat_20, TEXT, "Actividad IA");
-  for (int i=0; i<2; ++i) {
-    auto card = box(activity, 9, 40+i*77, 250, 70, CARD, 12);
-    taskMark[i] = box(card, 12, 14, 8, 8, MUTED, 4);
-    label(card, 27, 10, 123, &lv_font_montserrat_14, TEXT, providers[i]);
-    taskTime[i] = label(card, 148, 11, 89, &lv_font_montserrat_12, SECONDARY, "", LV_TEXT_ALIGN_RIGHT);
-    taskLine[i] = label(card, 12, 36, 228, &lv_font_montserrat_16, MUTED, "");
-  }
-  auto more = button(activity, 9, 195, 250, 38, toggleContext, 0);
-  lv_obj_set_style_bg_opa(more, LV_OPA_COVER, 0);
-  label(more, 0, 11, 250, &lv_font_montserrat_14, SKY, "Contexto de OpenCode  " LV_SYMBOL_RIGHT, LV_TEXT_ALIGN_CENTER);
   contextDetail = box(parent, 0, 0, WIDTH, 240, BG);
   auto root = contextDetail;
   auto back = button(root, 0, 0, WIDTH, 37, toggleContext, 0);
@@ -350,9 +384,98 @@ void buildDesk(lv_obj_t* root) {
   setDesk(false);
 }
 
+void buildSummary(lv_obj_t* parent) {
+  aiSummary = box(parent, 0, 0, WIDTH, 240, BG);
+  auto root = aiSummary;
+  homeTime = label(root, 11, 6, 108, &lv_font_montserrat_28, TEXT, "--:--");
+  homeDate = label(root, 112, 5, 144, &lv_font_montserrat_12, SECONDARY, "", LV_TEXT_ALIGN_RIGHT);
+  homeProfile = label(root, 110, 23, 146, &lv_font_montserrat_12, SKY, "", LV_TEXT_ALIGN_RIGHT);
+  button(root, 100, 0, 162, 43, navigate, STATUS);
+  for (int i=0; i<2; ++i) {
+    auto row = button(root, 9, 44+i*55, 250, 49, i ? navigate : toggleContext, LIMITS);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    auto tile = box(row, 8, 8, 33, 33, 0x203754, 10);
+    homeIcon[i] = label(tile, 0, 8, 33, &lv_font_montserrat_14, SKY, "", LV_TEXT_ALIGN_CENTER);
+    homeDot[i] = box(tile, 12, 12, 9, 9, SKY, 5);
+    label(row, 51, 5, 94, &lv_font_montserrat_14, TEXT, providers[i]);
+    homeLine[i] = label(row, 51, 26, 188, &lv_font_montserrat_12, MUTED, "");
+    homeElapsed[i] = label(row, 145, 7, 76, &lv_font_montserrat_12, SECONDARY, "", LV_TEXT_ALIGN_RIGHT);
+    label(row, 230, 8, 14, &lv_font_montserrat_10, MUTED, LV_SYMBOL_RIGHT);
+    auto quota = button(root, 9+128*i, 155, 122, 54, navigate, LIMITS);
+    lv_obj_set_style_bg_opa(quota, LV_OPA_COVER, 0);
+    label(quota, 9, 9, 56, &lv_font_montserrat_12, SECONDARY, i ? "Semana" : "5 horas");
+    homeQuota[i] = label(quota, 64, 7, 50, &lv_font_montserrat_16, TEXT, "", LV_TEXT_ALIGN_RIGHT);
+    homeBars[i] = progress(quota, 10, 35, 102, SKY);
+  }
+  homeRecent = label(root, 6, 217, 256, &lv_font_montserrat_12, SECONDARY, "", LV_TEXT_ALIGN_CENTER);
+}
+
+void toggleInfo(lv_event_t*) {
+  if (dragged) return;
+  ++clicks;
+  infoOpen = !infoOpen;
+  visible(controls, !infoOpen);
+  visible(infoPage, infoOpen);
+  dirty = true;
+}
+
+void adjust(lv_event_t* e) {
+  if (dragged || diagnostic) return;
+  ++clicks;
+  const int action = indexOf(e);
+  const char* key;
+  char value[8];
+  if (action == 0 || action == 1) {
+    int next = prefs.brightness + (action ? 10 : -10);
+    if (next < PULSE_BRIGHTNESS_MIN || next > 100) return;
+    prefs.brightness = next;
+    Panel::setBacklight(next);
+    key = "brightness";
+    snprintf(value, sizeof(value), "%d", next);
+  } else if (action == 2) {
+    prefs.light = !prefs.light;
+    key = "light";
+    strcpy(value, prefs.light ? "true" : "false");
+    rebuild = true;
+  } else {
+    prefs.accent = (prefs.accent+1)%4;
+    key = "accent";
+    snprintf(value, sizeof(value), "%u", unsigned(prefs.accent));
+    rebuild = true;
+  }
+  if (online && !firstSettings) {
+    Serial.printf("{\"v\":1,\"type\":\"display_setting\",\"source\":\"device\","
+                  "\"payload\":{\"profile\":%u,\"key\":\"%s\",\"value\":%s}}\n",
+                  unsigned(prefs.profile), key, value);
+    editUntil = millis()+2500;
+  }
+  dirty = true;
+}
+
 void buildStatus(lv_obj_t* root) {
-  label(root, 12, 9, 244, &lv_font_montserrat_16, TEXT, "PULSE Deck");
-  auto card = box(root, 10, 35, 248, 143, CARD, 12);
+  controls = box(root, 0, 0, WIDTH, 240, BG);
+  profileName = label(controls, 12, 12, 162, &lv_font_montserrat_16, TEXT, "");
+  auto info = button(controls, 177, 0, 83, 43, toggleInfo, 0);
+  label(info, 0, 14, 77, &lv_font_montserrat_12, SKY, "Equipo " LV_SYMBOL_RIGHT, LV_TEXT_ALIGN_RIGHT);
+  auto light = box(controls, 9, 45, 250, 62, CARD, 12);
+  for (int i=0; i<2; ++i) {
+    auto step = button(light, 4+i*194, 5, 48, 52, adjust, i);
+    label(step, 0, 14, 48, &lv_font_montserrat_20, SKY, i ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS, LV_TEXT_ALIGN_CENTER);
+  }
+  brightness = label(light, 52, 9, 146, &lv_font_montserrat_16, TEXT, "", LV_TEXT_ALIGN_CENTER);
+  brightnessBar = progress(light, 58, 40, 134, SKY);
+  for (int i=0; i<2; ++i) {
+    auto choice = button(controls, 9+i*128, 115, 122, 61, adjust, 2+i);
+    lv_obj_set_style_bg_opa(choice, LV_OPA_COVER, 0);
+    label(choice, 11, 8, 100, &lv_font_montserrat_12, SECONDARY, i ? "Acento" : "Tema");
+    auto value = label(choice, 11, 30, 101, &lv_font_montserrat_16, i ? SKY : TEXT, "");
+    if (i) accentName = value;
+    else themeName = value;
+  }
+  infoPage = box(root, 0, 0, WIDTH, 180, BG);
+  auto back = button(infoPage, 4, 0, 254, 40, toggleInfo, 0);
+  label(back, 8, 10, 230, &lv_font_montserrat_16, SKY, LV_SYMBOL_LEFT "  PULSE Deck");
+  auto card = box(infoPage, 10, 40, 248, 140, CARD, 12);
   const char* titles[] = {"Agente", "Firmware", "Pantalla", "Táctil", "Brillo"};
   for (int i = 0; i < 5; ++i) {
     label(card, 12, 10 + i*27, 74, &lv_font_montserrat_12, SECONDARY, titles[i]);
@@ -360,13 +483,12 @@ void buildStatus(lv_obj_t* root) {
   }
   text(statusRows[1], PULSE_FW_VERSION);
   text(statusRows[2], "320 x 240");
-  text(statusRows[4], "100% fijo");
   auto open = button(root, 10, 186, 248, 45, [](lv_event_t*) {
     if (!dragged) { ++clicks; setDesk(true); }
   }, 0);
   lv_obj_set_style_bg_color(open, col(0x203754), 0);
   lv_obj_set_style_bg_opa(open, LV_OPA_COVER, 0);
-  label(open, 0, 14, 248, &lv_font_montserrat_14, SKY, "Modo escritorio", LV_TEXT_ALIGN_CENTER);
+  label(open, 0, 14, 248, &lv_font_montserrat_14, SKY, LV_SYMBOL_EYE_OPEN "  Modo escritorio", LV_TEXT_ALIGN_CENTER);
 }
 
 void dismiss() {
@@ -511,26 +633,37 @@ void updateHistory(const DeckState& state) {
   text(historyReset, buf);
 }
 
-void updateDesk(const DeckState& state, const PulseClock& clock) {
+void updateClockPage(const DeckState& state, const PulseClock& clock) {
   char buf[64];
-  text(deskTime, lv_label_get_text(clockText));
-  if (clock.valid && state.weekday >= 0 && online)
-    snprintf(buf, sizeof(buf), "%s, %d %s %d", weekdays[state.weekday], clock.day, months[clock.month-1], clock.year);
-  else snprintf(buf, sizeof(buf), "PULSE Deck");
-  text(deskDate, buf);
+  text(deskActive ? deskTime : homeTime, localTime);
+  if (clock.valid && state.weekday >= 0 && online) {
+    snprintf(buf, sizeof(buf), "%s, %d %s", weekdays[state.weekday], clock.day, months[clock.month-1]);
+    if (deskActive) {
+      size_t len = strlen(buf);
+      snprintf(buf+len, sizeof(buf)-len, " %d", clock.year);
+    }
+  } else snprintf(buf, sizeof(buf), "PULSE Deck");
+  text(deskActive ? deskDate : homeDate, buf);
   bool live = online && state.codex.hasData && !state.codex.stale;
-  text(deskLink, !online ? "Sin agente USB" : live ? "Codex  /  Disponible" : "Codex  /  Sin actualizar");
-  tint(deskLink, live ? MINT : WARN);
+  if (deskActive) {
+    text(deskLink, !online ? "Sin agente USB" : live ? "Codex  /  Disponible" : "Codex  /  Sin actualizar");
+    tint(deskLink, live ? MINT : WARN);
+  } else {
+    snprintf(buf, sizeof(buf), "%s%s  " LV_SYMBOL_RIGHT, prefs.alerts ? "" : LV_SYMBOL_MUTE "  ", profiles[prefs.profile]);
+    text(homeProfile, buf);
+  }
   for (int i = 0; i < 2; ++i) {
     auto& limit = i ? state.codex.secondary : state.codex.primary;
     int freePct = limit.present ? 100 - int(limit.usedPercent + 0.5f) : 0;
     if (limit.present) snprintf(buf, sizeof(buf), "%d%%", freePct);
-    text(deskFree[i], limit.present ? buf : "--");
-    auto accent = quotaColor(limit, i);
-    tint(deskFree[i], accent);
-    if (lv_obj_get_style_bg_color(deskBars[i], LV_PART_INDICATOR).full != col(accent).full)
-      lv_obj_set_style_bg_color(deskBars[i], col(accent), LV_PART_INDICATOR);
-    lv_bar_set_value(deskBars[i], freePct, LV_ANIM_OFF);
+    auto value = deskActive ? deskFree[i] : homeQuota[i];
+    auto bar = deskActive ? deskBars[i] : homeBars[i];
+    text(value, limit.present ? buf : "--");
+    auto accent = live ? quotaColor(limit, i) : MUTED;
+    tint(value, accent);
+    if (lv_obj_get_style_bg_color(bar, LV_PART_INDICATOR).full != col(accent).full)
+      lv_obj_set_style_bg_color(bar, col(accent), LV_PART_INDICATOR);
+    lv_bar_set_value(bar, freePct, LV_ANIM_OFF);
   }
 }
 
@@ -555,27 +688,58 @@ void paint(lv_obj_t* obj, uint32_t color) {
 
 void updateActivity(const DeckState& state) {
   bool live = online && millis() - state.lastStatusMs < PULSE_STALE_DATA_MS;
-  if (bannerSource >= 0 && (!live || diagnostic || state.tasks[bannerSource].phase != shownPhase))
+  if (bannerSource >= 0 && (!live || !prefs.alerts || diagnostic || state.tasks[bannerSource].phase != shownPhase))
     dismiss();
+  const char* glyphs[] = {"?", LV_SYMBOL_PAUSE, LV_SYMBOL_REFRESH, LV_SYMBOL_WARNING,
+                          LV_SYMBOL_EDIT, LV_SYMBOL_OK, LV_SYMBOL_CLOSE, LV_SYMBOL_STOP};
   int top = -1, next = -1;
   char buf[72];
   for (int i=0; i<2; ++i) {
     auto& t = state.tasks[i];
+    working[i] = live && t.phase == TaskPhase::Working;
     auto style = styleFor(live ? t.phase : TaskPhase::Unknown);
-    if (current == CONTEXT && !contextOpen && !deskActive) {
-      text(taskLine[i], live ? style.title : "Sin agente USB");
-      tint(taskLine[i], style.color);
-      paint(taskMark[i], style.color);
+    if (live && t.phase != previousPhase[i]) {
+      previousPhase[i] = t.phase;
+      if (style.priority && clockReady) {
+        lastProvider = i;
+        lastPhase = t.phase;
+        snprintf(lastTime, sizeof(lastTime), "%s", localTime);
+      }
+    }
+    if (showingSummary() && !deskActive) {
+      text(homeLine[i], live ? style.title : "Sin agente USB");
+      tint(homeLine[i], style.color);
+      visible(homeIcon[i], prefs.symbols);
+      visible(homeDot[i], !prefs.symbols);
+      if (prefs.symbols) {
+        text(homeIcon[i], glyphs[int(live ? t.phase : TaskPhase::Unknown)]);
+        tint(homeIcon[i], style.color);
+      } else paint(homeDot[i], style.color);
       snprintf(buf, sizeof(buf), "%02lu:%02lu", (unsigned long)(t.elapsed/60), (unsigned long)(t.elapsed%60));
-      text(taskTime[i], live && style.priority && t.elapsed ? buf : "");
+      text(homeElapsed[i], live && style.priority && t.elapsed ? buf : "");
     }
     if (style.priority && (top < 0 || style.priority > styleFor(state.tasks[top].phase).priority)) top = i;
     if (!t.event || seen[i] == t.event) continue;
-    if (diagnostic || !live || !style.priority) { seen[i] = t.event; continue; }
+    if (diagnostic || !prefs.alerts || !live || !style.priority) { seen[i] = t.event; continue; }
     if (next < 0 || style.priority > styleFor(state.tasks[next].phase).priority) next = i;
   }
   visible(aiDot, top >= 0);
   if (top >= 0) paint(aiDot, styleFor(state.tasks[top].phase).color);
+  if (showingSummary() && !deskActive) {
+    const char* footer = "Cuota libre de Codex";
+    if (!live) footer = "Conecta el agente por USB";
+    else if (prefs.profile == 2) {
+      snprintf(buf, sizeof(buf), "USB  %lu s   /   Errores RX: %lu",
+               (unsigned long)((millis()-state.lastStatusMs)/1000U), (unsigned long)state.rxErrors);
+      footer = buf;
+    } else if (state.codex.stale) footer = "Cuotas sin actualizar";
+    else if (lastProvider >= 0) {
+      const char* shortState[] = {"", "", "En curso", "Permiso", "Respuesta", "Terminada", "Error", "Interrumpida"};
+      snprintf(buf, sizeof(buf), "%s   %s  /  %s", lastTime, providers[lastProvider], shortState[int(lastPhase)]);
+      footer = buf;
+    }
+    text(homeRecent, footer);
+  }
   if (deskActive) {
     auto style = styleFor(top < 0 ? TaskPhase::Idle : state.tasks[top].phase);
     if (top >= 0) snprintf(buf, sizeof(buf), "%s  /  %s", providers[top], style.title);
@@ -589,7 +753,7 @@ void updateActivity(const DeckState& state) {
   seen[next] = task.event;
   bannerSource = next;
   shownPhase = task.phase;
-  bannerUntil = millis() + (task.phase == TaskPhase::Working ? 3000 : 8000);
+  bannerUntil = millis() + (task.phase == TaskPhase::Working ? 3000 : prefs.banner*1000U);
   text(bannerTitle, providers[next]);
   text(bannerText, style.title);
   paint(bannerMark, style.color);
@@ -610,6 +774,84 @@ void updateContext(const OpenCodeView& oc) {
   lv_bar_set_value(contextBar, valid ? int(ctx.usedPercent + .5f) : 0, LV_ANIM_OFF);
   text(contextStatus, !online ? "Sin agente USB" : oc.stale ? "Datos desactualizados" : oc.status);
 }
+// Rebuild only on palette changes, outside input callbacks. Preserve the
+// current page, nested view, idle timer and notification deduplication.
+void buildScreen() {
+  int oldPage = page, oldDetail = detail, source = bannerSource;
+  bool wasDesk = deskActive, wasInfo = infoOpen, wasContext = contextOpen;
+  uint32_t input = lastInput;
+  auto root = lv_scr_act();
+  lv_obj_clean(root);
+  lv_obj_remove_style_all(root);
+  lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_color(root, col(BG), 0);
+  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+  for (auto& view : views) view = box(root, RAIL_W, 0, WIDTH, 240, BG);
+  buildRail(root);
+  buildApps(views[APPS]);
+  buildLimits(views[LIMITS]);
+  buildSummary(views[AI]);
+  buildContext(views[AI]);
+  buildStatus(views[STATUS]);
+  buildDesk(root);
+  buildBanner(root);
+  buildDiagnostic(root);
+  show(current);
+  setPage(oldPage);
+  if (oldDetail >= 0) {
+    detail = oldDetail;
+    visible(summary, false);
+    visible(history, true);
+  }
+  if (wasContext) setContext(true);
+  if (wasInfo) {
+    infoOpen = true;
+    visible(controls, false);
+    visible(infoPage, true);
+  }
+  if (wasDesk) setDesk(true);
+  if (source >= 0) {
+    bannerSource = source;
+    auto style = styleFor(shownPhase);
+    text(bannerTitle, providers[source]);
+    text(bannerText, style.title);
+    paint(bannerMark, style.color);
+    tint(bannerText, style.color);
+    visible(banner, true);
+  }
+  visible(diagnosticScreen, diagnostic);
+  lastInput = input;
+  rebuild = false;
+}
+
+void applySettings(const DeckState& state) {
+  if (pressed) return;
+  if (state.hasSettings && online && millis()-state.lastStatusMs < PULSE_STALE_DATA_MS &&
+      (!editUntil || int32_t(millis()-editUntil) >= 0)) {
+    editUntil = 0;
+    const auto& s = state.settings;
+    if (firstSettings && !presses && !s.home) show(APPS);
+    firstSettings = false;
+    if (s.brightness != prefs.brightness) Panel::setBacklight(s.brightness);
+    if (s.light != prefs.light || s.accent != prefs.accent) rebuild = true;
+    if (s.idle != prefs.idle) lastInput = millis();
+    prefs = s;
+  }
+  if (rebuild) buildScreen();
+}
+
+void pulseIcons() {
+  static uint32_t lastFrame;
+  if (millis()-lastFrame < 100 || deskActive || diagnostic || !showingSummary()) return;
+  lastFrame = millis();
+  int step = abs(int((lastFrame/100)%16)-8);
+  for (int i=0; i<2; ++i) {
+    lv_opa_t opacity = prefs.motion && working[i] ? 135 + step*15 : LV_OPA_COVER;
+    auto icon = prefs.symbols ? homeIcon[i] : homeDot[i];
+    if (lv_obj_get_style_opa(icon, LV_PART_MAIN) != opacity)
+      lv_obj_set_style_opa(icon, opacity, 0);
+  }
+}
 } // namespace
 
 void begin() {
@@ -627,27 +869,14 @@ void begin() {
   pointer.type = LV_INDEV_TYPE_POINTER;
   pointer.read_cb = touchRead;
   lv_indev_drv_register(&pointer);
-  auto root = lv_scr_act();
-  lv_obj_remove_style_all(root);
-  lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_color(root, col(BG), 0);
-  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
-  for (auto& view : views) view = box(root, RAIL_W, 0, WIDTH, 240, BG);
-  buildRail(root);
-  buildApps(views[APPS]);
-  buildLimits(views[LIMITS]);
-  buildContext(views[CONTEXT]);
-  buildStatus(views[STATUS]);
-  buildDesk(root);
-  buildBanner(root);
-  buildDiagnostic(root);
-  show(APPS);
+  buildScreen();
 }
 
 void tick() {
+  pulseIcons();
   lv_timer_handler();
   if (bannerSource >= 0 && int32_t(millis() - bannerUntil) >= 0 && !pressed) dismiss();
-  if (!diagnostic && !deskActive && clockReady && !pressed && millis() - lastInput >= PULSE_DESK_IDLE_MS)
+  if (!diagnostic && !deskActive && clockReady && !pressed && prefs.idle && millis() - lastInput >= prefs.idle*60000U)
     setDesk(true);
   if (swipe) {
     setPage(page + swipe);
@@ -700,18 +929,19 @@ void update(const DeckState& state, const PulseClock& clock, bool force) {
   char buf[80];
   online = state.agentOnline;
   clockReady = clock.valid;
+  applySettings(state);
   launchEnabled = state.launcher && millis() - state.lastStatusMs < PULSE_STALE_DATA_MS;
   if (clock.valid) {
     uint32_t seconds = clock.hour*3600U + clock.minute*60U + clock.second + (millis() - clock.syncedMillis)/1000U;
-    snprintf(buf, sizeof(buf), "%02u:%02u", unsigned(seconds / 3600 % 24), unsigned(seconds / 60 % 60));
-    text(clockText, buf);
+    snprintf(localTime, sizeof(localTime), "%02u:%02u", unsigned(seconds / 3600 % 24), unsigned(seconds / 60 % 60));
+    if (!showingSummary()) text(clockText, localTime);
   }
   uint32_t led = online ? MINT : WARN;
   if (lv_obj_get_style_bg_color(linkDot, LV_PART_MAIN).full != col(led).full)
     lv_obj_set_style_bg_color(linkDot, col(led), 0);
   text(linkText, online ? "USB" : "OFF");
   updateActivity(state);
-  if (deskActive) updateDesk(state, clock);
+  if (deskActive || showingSummary()) updateClockPage(state, clock);
   else if (current == LIMITS) {
     const auto& codex = state.codex;
     if (detail >= 0) updateHistory(state);
@@ -733,8 +963,16 @@ void update(const DeckState& state, const PulseClock& clock, bool force) {
       text(limitStatus, buf);
     }
     tint(limitStatus, !online || codex.stale || !codex.hasData ? WARN : SECONDARY);
-  } else if (current == CONTEXT && contextOpen) updateContext(state.opencode);
+  } else if (current == AI && contextOpen) updateContext(state.opencode);
   else if (current == STATUS) {
+    text(profileName, profiles[prefs.profile]);
+    snprintf(buf, sizeof(buf), "Brillo   %u%%", unsigned(prefs.brightness));
+    text(brightness, buf);
+    lv_bar_set_value(brightnessBar, prefs.brightness, LV_ANIM_OFF);
+    text(themeName, prefs.light ? "Claro" : "Oscuro");
+    text(accentName, accents[prefs.accent]);
+    snprintf(buf, sizeof(buf), "%u%%", unsigned(prefs.brightness));
+    text(statusRows[4], buf);
     snprintf(buf, sizeof(buf), "USB  /  %s", state.lastAgentVersion);
     text(statusRows[0], online ? buf : "Desconectado");
     snprintf(buf, sizeof(buf), "%lu toques", (unsigned long)Touch::taps());

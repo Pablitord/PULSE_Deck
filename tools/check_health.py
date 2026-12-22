@@ -30,7 +30,7 @@ def summarize(path):
         "new_snapshots": last["snapshots"] - first["snapshots"],
         "touch_polls": last["touch_polls"] - first["touch_polls"],
         "lvgl_reads": last["lvgl_reads"] - first["lvgl_reads"],
-        "screen_always_on": all(d["backlight_percent"] == 100 and not d["sleeping"] for d in data),
+        "screen_always_on": all(d["backlight_percent"] > 0 and not d["sleeping"] for d in data),
         "heap_free_first_last": [first["heap_free"], last["heap_free"]],
         "heap_min": min(d["heap_min"] for d in data),
         "psram_free_min": min(d["psram_free"] for d in data),

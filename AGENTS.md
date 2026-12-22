@@ -42,6 +42,7 @@ agente ligero; la ESP32 muestra UI y envía acciones.
 - `agent/main.py`: orquestación, snapshot, `stale`/último dato bueno, actividad, CLI.
 - `agent/launcher.py` y `agent/apps.json`: IDs permitidos, cola acotada y apertura local con Windows Shell. No aceptar rutas ni argumentos por USB.
 - `agent/desktop.py`: entrada de bandeja de Windows, inicio por usuario y exclusión de instancias. Pausar o salir antes de abrir el puerto por otra vía. **Avisos de IA** activa o desactiva las notificaciones sin detener los monitores.
+- `agent/preferences.py` y `agent/configurator.py`: tres perfiles, validación y guardado atómico local en `.pulse/settings.json`, editor Tk bajo demanda. Los destinos de apps solo se editan en Windows. El perfil Diagnóstico no habilita el diagnóstico táctil.
 - `agent/history.py`: solo fecha y máximos diarios de las cuotas observadas, siete días, en `.pulse/`; nunca guardar snapshots, prompts ni títulos de sesión.
 
 ### Módulos firmware (ESP32-S3)
@@ -50,9 +51,9 @@ agente ligero; la ESP32 muestra UI y envía acciones.
 - `pulse_config.h`: pines, tamaños, tiempos, protocolo.
 - `pulse_state.h`: modelos de estado (Codex/OpenCode/actividad/clock/estado conexión).
 - `pulse_panel.*`: ILI9341V via TFT_eSPI (HSPI), rotación landscape, backlight PWM.
-- `pulse_touch.*`: FT6336G por I2C, mapeo USB derecha `(rawY, 239-rawX)`. Brillo fijo, suspensión desactivada.
+- `pulse_touch.*`: FT6336G por I2C, mapeo USB derecha `(rawY, 239-rawX)`. Brillo PWM 10–100 %, suspensión desactivada.
 - `pulse_protocol.*`: parser JSONL v1 tolerante (líneas incompletas/basura/overflow), límites de buffer/JSON.
-- `pulse_ui.*`: LVGL, dos páginas de Apps 4×3, Codex con historial por ventana, actividad IA, contexto y Deck. Avisos transitorios sobre cualquier vista, incluido el modo escritorio; el toque solo cierra el aviso. Reloj tras 3 minutos; consumir el primer toque al salir. Mantener MADCTL `0x68`.
+- `pulse_ui.*`: LVGL, dos páginas de Apps 4×3, Codex con historial por ventana, IA con resumen y acceso al contexto desde la tarjeta OpenCode, y Deck. El reloj lateral es informativo. Avisos transitorios sobre cualquier vista, incluido el modo escritorio; el toque solo cierra el aviso. Reloj tras 3 minutos por defecto o manual; consumir el primer toque al salir. Reconstruir la paleta fuera de callbacks táctiles. Mantener MADCTL `0x68`.
 - `deck_icons.cpp` y `deck_fonts.cpp`: regenerar con `tools/deck_icons.py` (Windows) y `tools/spanish_fonts.py` respectivamente; requieren Pillow.
 
 ## Contrato de datos (snapshot JSONL v1)
@@ -65,7 +66,8 @@ Tipos actuales:
 |---|---|---|
 | device->agent | `hello` | `{device, fw, name}` |
 | agent->device | `hello_ack` | `{agent, version}` |
-| agent->device | `status` | snapshot completo, incluido `activity` |
+| agent->device | `status` | snapshot completo, incluidos `activity` y `settings` |
+| device->agent | `display_setting` | `{profile,key,value}` solo `brightness`, `light`, `accent` del perfil activo |
 | agent->device | `heartbeat` | `{ts}` |
 | device->agent | `ping` | `{nonce?}` (soportado por agente) |
 | agent->device | `pong` | `{nonce?}` |

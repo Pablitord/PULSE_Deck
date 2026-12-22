@@ -12,11 +12,11 @@ from typing import Callable
 APPS = {a["id"]: a for a in json.loads(Path(__file__).with_name("apps.json").read_text("utf-8"))}
 
 
-def open_app(app_id: str) -> None:
+def open_app(app_id: str, overrides=None) -> None:
     import pythoncom
     from win32com.shell import shell, shellcon
 
-    target = APPS[app_id]["target"]
+    target = (overrides or {}).get(app_id, APPS[app_id]["target"])
     if Path(target).is_absolute():
         if not Path(target).is_file():
             raise FileNotFoundError(target)

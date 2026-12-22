@@ -19,6 +19,9 @@ static uint16_t px, py;
 
 namespace Panel {
 TFT_eSPI tft;
+static uint8_t light = 100;
+void setBacklight(uint8_t percent) { light = percent; }
+uint8_t backlight() { return light; }
 void begin() {}
 }
 void TFT_eSPI::setAddrWindow(int x, int y, int w, int h) {
@@ -74,7 +77,8 @@ static void receive(const std::string& type, std::string payload) {
 }
 static void status() {
   receive("status", R"({
-    "launcher":true,"version":"0.6.0","weekday":2,
+    "launcher":true,"version":"0.7.0","weekday":2,
+    "settings":{"profile":0,"brightness":100,"light":false,"accent":0,"symbols":true,"motion":true,"home":true,"idle":3,"banner":8,"alerts":true},
     "codex":{"status":"online","stale":false,"data":{"plan":"plus","updated_at":"2026-12-16T20:46:00-05:00",
       "primary":{"used_percent":53,"window_minutes":300,"resets_at":"2026-12-17T01:45:05-05:00","reset_seconds":17940,"peaks":[null,32,0,78,100,61,53]},
       "secondary":{"used_percent":36,"window_minutes":10080,"resets_at":"2026-12-19T13:17:47-05:00","reset_seconds":232260,"peaks":[null,70,93,14,25,31,36]}}},
@@ -91,6 +95,24 @@ int main() {
   status();
   assert(wall.hour == 20 && state.codex.primary.remainingPercent == 47);
   assert(state.codex.primary.peaks[0] == -1 && state.codex.primary.peaks[4] == 100);
+  receive("status", R"({"weekday":2,"activity":{"opencode":{"state":"done","elapsed":56},"codex":{"state":"working","elapsed":187}}})");
+  save("home.ppm");
+  auto homePixel = screen[67][74];
+  auto aiSelected = screen[151][9];
+  tap(126,68);
+  assert(screen[67][74] != homePixel);
+  tap(24,17); // The rail clock is informational, not a second navigation path.
+  assert(screen[67][74] != homePixel);
+  tap(74,16);
+  assert(screen[67][74] == homePixel);
+  tap(126,120);
+  assert(screen[151][9] != aiSelected && screen[67][74] != homePixel);
+  tap(24,161);
+  assert(screen[151][9] == aiSelected && screen[67][74] == homePixel);
+  tap(126,68); tap(24,161);
+  assert(screen[67][74] == homePixel && Serial.output.empty());
+  tap(24,65);
+  status();
   save("apps.ppm");
   px=291; py=30; down=true; frame();
   px=93; frame(); down=false; frame();
@@ -120,10 +142,12 @@ int main() {
   save("low.ppm");
   status();
   tap(24,161);
-  receive("status", R"({"activity":{"opencode":{"state":"approval","elapsed":56},"codex":{"state":"working","elapsed":187}}})");
+  receive("status", R"({"weekday":2,"activity":{"opencode":{"state":"approval","elapsed":56},"codex":{"state":"working","elapsed":187}}})");
   save("activity.ppm");
-  tap(165,210); save("context.ppm");
+  tap(146,68); save("context.ppm");
   tap(24,210); save("status.ppm");
+  tap(276,20); save("equipment.ppm");
+  tap(84,21);
   tap(175,205); save("desktop.ppm");
   auto deskPixel = screen[68][25];
   tap(25,65); tap(25,65);
@@ -163,5 +187,42 @@ int main() {
   assert(!state.agentOnline);
   tap(25,65); tap(85,35);
   assert(Serial.output.empty());
-  puts("LVGL: 24 launches, swipe, navigation, diagnostic isolation and offline checks passed.");
+  status();
+  tap(24,210);
+  tap(83,77);
+  assert(Panel::backlight()==90 && Serial.output.find("\"key\":\"brightness\",\"value\":90")!=std::string::npos);
+  Serial.output.clear();
+  tap(125,140);
+  assert(Serial.output.find("\"key\":\"light\",\"value\":true")!=std::string::npos);
+  Serial.output.clear();
+  tap(255,140);
+  assert(Serial.output.find("\"key\":\"accent\",\"value\":1")!=std::string::npos);
+  Serial.output.clear();
+  save("light.ppm");
+  tap(26,161);
+  receive("status", R"({"weekday":2,"activity":{"opencode":{"state":"input"},"codex":{"state":"idle"}}})");
+  save("home-light.ppm");
+  simMillis += 3000;
+  receive("status", R"({"settings":{"profile":1,"brightness":40,"light":true,"accent":1,"symbols":false,"motion":false,"home":true,"idle":0,"banner":5,"alerts":false},"activity":{"opencode":{"state":"working","event":19}}})");
+  assert(Panel::backlight()==40);
+  auto railPixel = screen[68][25];
+  simMillis += 300000;
+  receive("status", R"({"settings":{"brightness":0}})");
+  assert(Panel::backlight()==40 && screen[68][25]==railPixel && Serial.output.empty());
+  tap(24,161);
+  receive("status", R"({"weekday":2,"activity":{"codex":{"state":"working","elapsed":173},"opencode":{"state":"approval"}}})");
+  save("silent.ppm");
+  tap(24,112); save("limits-light.ppm");
+  tap(24,65); save("apps-light.ppm");
+  tap(24,161);
+  receive("status", R"({"weekday":2,"settings":{"profile":2,"brightness":60,"light":false,"accent":2,"symbols":true,"motion":true,"home":true,"idle":0,"banner":5,"alerts":true},"activity":{"codex":{"state":"working","elapsed":19}}})");
+  save("diagnostics.ppm");
+  auto plain = screen[13][17];
+  receive("status", R"({"activity":{"codex":{"state":"done","event":25}}})");
+  assert(screen[13][17] != plain);
+  frame(5200);
+  assert(screen[13][17] == plain);
+  status();
+  assert(Panel::backlight()==100 && Serial.output.empty());
+  puts("LVGL: home, themes, display settings, profiles, banners, 24 launches, swipe, diagnostic isolation and offline checks passed.");
 }

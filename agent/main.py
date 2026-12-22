@@ -27,7 +27,8 @@ try:
         SERIAL_STATUS_PUSH_S,
     )
     from .codex_monitor import get_codex_limits
-    from .launcher import Launcher
+    from .launcher import Launcher, open_app
+    from .preferences import Preferences
     from .history import UsageHistory, display_limits
     from .activity import CodexActivity, OpenCodeActivity
     from .opencode_monitor import OpenCodeMonitor
@@ -43,7 +44,8 @@ except ImportError:  # pragma: no cover - script execution fallback
         SERIAL_STATUS_PUSH_S,
     )
     from codex_monitor import get_codex_limits
-    from launcher import Launcher
+    from launcher import Launcher, open_app
+    from preferences import Preferences
     from history import UsageHistory, display_limits
     from activity import CodexActivity, OpenCodeActivity
     from opencode_monitor import OpenCodeMonitor
@@ -82,6 +84,7 @@ class PulseAgent:
         opencode_monitor: OpenCodeMonitor | None = None,
         serial: SerialTransport | None = None,
         history: UsageHistory | None = None,
+        preferences: Preferences | None = None,
         codex_interval_s: float = CODEX_INTERVAL_S,
         opencode_interval_s: float = OPENCODE_INTERVAL_S,
         display_interval_s: float = DISPLAY_INTERVAL_S,
@@ -91,11 +94,14 @@ class PulseAgent:
         self.codex_monitor = codex_monitor or get_codex_limits
         self.oc_activity = OpenCodeActivity()
         self.codex_activity = CodexActivity()
+        self.preferences = preferences
         self.notifications = True
         self.opencode_monitor = opencode_monitor or OpenCodeMonitor(self.oc_activity)
         self.serial = serial
         self.history = history
         self.launcher = Launcher(serial) if serial else None
+        if self.launcher and preferences:
+            self.launcher.opener = lambda app: open_app(app, preferences.data["apps"])
         self.codex_interval_s = codex_interval_s
         self.opencode_interval_s = opencode_interval_s
         self.display_interval_s = display_interval_s
@@ -148,9 +154,14 @@ class PulseAgent:
                         consecutive_failures=previous.consecutive_failures + 1,
                     )
             # sleep the remaining interval, but wake early on stop
-            elapsed = time.monotonic() - started
-            wait_s = max(0.2, interval_s - elapsed)
-            self.stop_event.wait(wait_s)
+            # Reevaluate a changed profile without restarting the USB link.
+            while not self.stop_event.is_set():
+                interval = self.preferences.current[name] if self.preferences else interval_s
+                remaining = interval - (time.monotonic() - started)
+                if not self.preferences or remaining <= 2:
+                    self.stop_event.wait(max(0.2, remaining))
+                    break
+                self.stop_event.wait(2)
 
     def get_snapshot(self) -> dict[str, Any]:
         with self.state_lock:
@@ -159,15 +170,18 @@ class PulseAgent:
         now = datetime.now().astimezone()
         if codex["data"]:
             codex["data"] = display_limits(codex["data"], now, self.history)
+        settings = self.preferences.display() if self.preferences else {}
+        alerts = self.notifications and settings.get("alerts", True) and not self.touch_diagnostic
         return {
+            **({"settings": settings} if settings else {}),
             "device": DEVICE_NAME,
             "version": AGENT_VERSION,
             "launcher": bool(self.launcher and not self.touch_diagnostic),
             "timestamp": now.isoformat(),
             "weekday": now.weekday(),
             "activity": {
-                "opencode": self.oc_activity.view(self.notifications and not self.touch_diagnostic),
-                "codex": self.codex_activity.view(self.notifications and not self.touch_diagnostic),
+                "opencode": self.oc_activity.view(alerts),
+                "codex": self.codex_activity.view(alerts),
             },
             "codex": codex,
             "opencode": opencode,
@@ -187,7 +201,15 @@ class PulseAgent:
         elif msg_type == "telemetry" and isinstance(payload.get("touch_diagnostic"), bool):
             # The Deck can keep running while the user changes agent mode.
             self._touch_diagnostic_ack = payload["touch_diagnostic"] is self.touch_diagnostic
-        if msg_type == "launch":
+        if msg_type == "display_setting":
+            if (self.preferences and self.serial and not self.touch_diagnostic
+                    and message.get("source") == "device" and message.get("v") == 1):
+                try:
+                    self.preferences.from_deck(payload)
+                except OSError:
+                    logging.warning("No se pudo guardar el ajuste de pantalla")
+                self.serial.send("status", self.get_snapshot())
+        elif msg_type == "launch":
             if (self.launcher and not self.touch_diagnostic and message.get("source") == "device"
                     and message.get("v") == 1):
                 self.launcher.submit(payload)
@@ -312,7 +334,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if info else 1
 
     serial = None if args.no_serial else SerialTransport(preferred_port=args.port)
-    agent = PulseAgent(serial=serial, history=UsageHistory() if not args.once else None)
+    agent = PulseAgent(serial=serial, history=UsageHistory() if not args.once else None,
+                       preferences=Preferences())
     agent.touch_diagnostic = args.touch_diagnostic
     if args.health_log:
         agent.enable_health_log(args.health_log)

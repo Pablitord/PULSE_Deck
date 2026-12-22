@@ -22,7 +22,7 @@ constexpr uint16_t PULSE_SCREEN_W = 320;
 constexpr uint16_t PULSE_SCREEN_H = 240;
 
 constexpr char PULSE_FW_NAME[] = "PULSE Deck";
-constexpr char PULSE_FW_VERSION[] = "0.6.0";
+constexpr char PULSE_FW_VERSION[] = "0.7.1";
 constexpr uint8_t PULSE_PROTOCOL_VERSION = 1;
 
 constexpr uint32_t PULSE_UI_TICK_MS = 5;
@@ -33,7 +33,7 @@ constexpr uint32_t PULSE_DESK_IDLE_MS = 180000;
 
 constexpr uint16_t PULSE_SERIAL_MAX_LINE = 4096;
 constexpr size_t PULSE_JSON_DOC_CAPACITY = 6144;
-constexpr uint8_t PULSE_BRIGHTNESS_DEFAULT = 80;
+constexpr uint8_t PULSE_BRIGHTNESS_DEFAULT = 100;
 constexpr uint8_t PULSE_BRIGHTNESS_MIN = 10;
 
 constexpr uint32_t PULSE_SLEEP_NEVER = 0;

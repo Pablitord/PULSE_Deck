@@ -212,11 +212,38 @@ static TaskView parseTask(JsonVariantConst data) {
   return task;
 }
 
+static void parseSettings(JsonVariantConst src, DeckState& state) {
+  if (!isObject(src)) return;
+  DisplaySettings s = state.settings;
+  int profile = src["profile"] | -1;
+  int brightness = src["brightness"] | -1;
+  int accent = src["accent"] | -1;
+  int idle = src["idle"] | -1;
+  int banner = src["banner"] | -1;
+  if (profile < 0 || profile > 2 || brightness < 10 || brightness > 100 || brightness % 10 ||
+      accent < 0 || accent > 3 || idle < 0 || idle > 30 || banner < 3 || banner > 15 ||
+      !src["light"].is<bool>() || !src["symbols"].is<bool>() || !src["motion"].is<bool>() ||
+      !src["home"].is<bool>() || !src["alerts"].is<bool>()) return;
+  s.profile = profile;
+  s.brightness = brightness;
+  s.accent = accent;
+  s.idle = idle;
+  s.banner = banner;
+  s.light = src["light"];
+  s.symbols = src["symbols"];
+  s.motion = src["motion"];
+  s.home = src["home"];
+  s.alerts = src["alerts"];
+  state.settings = s;
+  state.hasSettings = true;
+}
+
 void PulseSerialProtocol::handleStatus(JsonVariantConst payload, DeckState& state, PulseClock& clock) {
   if (!isObject(payload)) { state.rxErrors++; return; }
 
   const char* agentVersion = payload["version"].as<const char*>();
   state.launcher = payload["launcher"] | false;
+  parseSettings(payload["settings"], state);
   state.tasks[0] = parseTask(payload["activity"]["opencode"]);
   state.tasks[1] = parseTask(payload["activity"]["codex"]);
   int weekday = payload["weekday"] | -1;

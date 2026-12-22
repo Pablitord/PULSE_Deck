@@ -68,7 +68,14 @@ struct TaskView {
   uint32_t event = 0;
 };
 
+struct DisplaySettings {
+  uint8_t profile = 0, brightness = 100, accent = 0, idle = 3, banner = 8;
+  bool light = false, symbols = true, motion = true, home = true, alerts = true;
+};
+
 struct DeckState {
+  DisplaySettings settings;
+  bool hasSettings = false;
   TaskView tasks[2]; // OpenCode, Codex
   bool usbConnected = true; // USB CDC link from ESP32 side
   bool agentSeen = false;
